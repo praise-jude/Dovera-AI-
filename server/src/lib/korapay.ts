@@ -1,87 +1,58 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import crypto from "node:crypto";
 
-const SECRET_KEY = process.env.KORAPAY_SECRET_KEY || "";
-const BASE_URL = "https://api.korapay.com/merchant/api/v1";
+// Korapay checkout (https://developers.korapay.com), the same merchant account royalmancloud.com uses.
+// Amounts: we send whole naira and keep kobo in our database. A webhook is never trusted on its own: it only triggers
+// verify(), and the verified amount must equal the amount we stored for that reference before credits are given.
+const BASE = "https://api.korapay.com/merchant/api/v1";
 
-export function isKorapayConfigured(): boolean {
-  return Boolean(SECRET_KEY);
-}
+export const isKorapayConfigured = () => Boolean(process.env.KORAPAY_SECRET_KEY);
 
-class KorapayError extends Error {
-  constructor(message: string, public status: number) {
-    super(message);
-  }
-}
-
-interface KorapayEnvelope {
-  status: boolean;
-  message?: string;
-  data: any;
-}
-
-async function korapayFetch<T>(path: string, opts: RequestInit = {}): Promise<T> {
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...opts,
-    headers: {
-      Authorization: `Bearer ${SECRET_KEY}`,
-      "Content-Type": "application/json",
-      ...opts.headers,
-    },
+async function api(method: "GET" | "POST", path: string, body?: unknown): Promise<any> {
+  const key = process.env.KORAPAY_SECRET_KEY;
+  if (!key) throw new Error("korapay: not configured");
+  const res = await fetch(BASE + path, {
+    method,
+    headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(20000),
   });
-  const body = (await res.json().catch(() => null)) as KorapayEnvelope | null;
-  if (!res.ok || body?.status === false) {
-    throw new KorapayError(body?.message || `Korapay request failed (${res.status})`, res.status);
-  }
-  return body!.data as T;
+  const j: any = await res.json().catch(() => ({}));
+  if (!res.ok || j.status === false) throw new Error(`korapay: ${j.message || res.status}`);
+  return j.data;
 }
 
-export async function initializeCharge(opts: {
-  amountKobo: number;
-  reference: string;
-  email: string;
-  redirectUrl: string;
-  notificationUrl: string;
-  description: string;
-}): Promise<{ checkoutUrl: string }> {
-  // Korapay expects amount in Naira (not kobo/cents) for charge/initialize or handles standard request structure
-  const amountNaira = opts.amountKobo / 100;
-  const data = await korapayFetch<{ checkout_url: string }>("/charges/initialize", {
-    method: "POST",
-    body: JSON.stringify({
-      reference: opts.reference,
-      amount: amountNaira,
-      currency: "NGN",
-      customer: { email: opts.email },
-      notification_url: opts.notificationUrl,
-      redirect_url: opts.redirectUrl,
-      description: opts.description,
-      channels: ["card", "bank_transfer", "ussd"],
-    }),
+export async function initializeCharge(opts: { amountKobo: number; reference: string; email: string; redirectUrl: string; notificationUrl: string; description: string }): Promise<{ checkoutUrl: string }> {
+  if (!Number.isInteger(opts.amountKobo / 100)) throw new Error("korapay: amount must be whole naira");
+  const d = await api("POST", "/charges/initialize", {
+    amount: opts.amountKobo / 100,
+    currency: "NGN",
+    reference: opts.reference,
+    redirect_url: opts.redirectUrl,
+    notification_url: opts.notificationUrl,
+    narration: opts.description,
+    customer: { email: opts.email },
+    metadata: { product: "vidora" },
   });
-  return { checkoutUrl: data.checkout_url };
+  return { checkoutUrl: String(d.checkout_url) };
 }
 
-export async function verifyCharge(reference: string): Promise<{ paid: boolean; amountKobo: number; currency: string; status: string; raw: any }> {
-  const data = await korapayFetch<any>(`/charges/${encodeURIComponent(reference)}`);
-  const status = data?.status; // e.g. "success", "failed", "pending"
-  const paid = status === "success";
-  const amountPaidNaira = Number(data?.amount ?? 0);
+export async function verifyCharge(reference: string): Promise<{ paid: boolean; status: string; amountKobo: number; currency: string; raw: object }> {
+  const d = await api("GET", `/charges/${encodeURIComponent(reference)}`);
+  const paid = d.status === "success";
   return {
     paid,
-    amountKobo: Math.round(amountPaidNaira * 100),
-    currency: data?.currency || "NGN",
-    status,
-    raw: data,
+    status: String(d.status ?? "pending"),
+    amountKobo: paid ? Math.round(Number.parseFloat(d.amount_paid || d.amount || "0") * 100) : 0,
+    currency: String(d.currency ?? ""),
+    raw: { status: d.status, amount: d.amount, amount_paid: d.amount_paid, fee: d.fee, payment_reference: d.payment_reference },
   };
 }
 
-export function verifyWebhook(signatureHeader: string | undefined, bodyObj: any): boolean {
-  if (!signatureHeader || !SECRET_KEY) return false;
-  const computedHash = createHmac("sha256", SECRET_KEY)
-    .update(JSON.stringify(bodyObj))
-    .digest("hex");
-  const computedBuf = Buffer.from(computedHash, "utf8");
-  const givenBuf = Buffer.from(signatureHeader, "utf8");
-  if (computedBuf.length !== givenBuf.length) return false;
-  return timingSafeEqual(computedBuf, givenBuf);
+// Korapay signs JSON.stringify(body.data) with HMAC-SHA256 and the secret key.
+export function verifyWebhook(signature: string | undefined, body: any): boolean {
+  const key = process.env.KORAPAY_SECRET_KEY;
+  if (!key || !signature) return false;
+  const want = crypto.createHmac("sha256", key).update(JSON.stringify(body?.data ?? null)).digest("hex");
+  const a = Buffer.from(String(signature)), b = Buffer.from(want);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
