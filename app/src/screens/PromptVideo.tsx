@@ -31,7 +31,7 @@ const RESOLUTIONS: { id: AiVideoResolution; label: string; multiplier: number }[
 const CREDITS_PER_SECOND = 5;
 
 export function PromptVideo() {
-  const { startTextToVideo, startImageToVideo } = useStore();
+  const { startTextToVideo, startImageToVideo, go, setDirectorIdea } = useStore();
   const [checking, setChecking] = useState(true);
   const [textProvider, setTextProvider] = useState<ActiveProvider>(null);
   const [imageProvider, setImageProvider] = useState<ActiveProvider>(null);
@@ -167,10 +167,20 @@ export function PromptVideo() {
             : "Describe the motion, e.g. the ocean waves start moving, camera slowly zooms in…"
         }
         value={prompt}
-        onChange={(e) => setPrompt(e.target.value.slice(0, 1000))}
+        onChange={(e) => setPrompt(e.target.value.slice(0, 8000))}
         rows={5}
         style={{ marginBottom: 10, width: "100%", boxSizing: "border-box" }}
       />
+
+      {prompt.trim().length > 500 && (
+        <div role="note" style={{ border: "1px solid var(--accent, #19d3a2)", borderRadius: 12, padding: 12, marginBottom: 12, fontSize: 13, lineHeight: 1.45 }}>
+          <b>This looks like a full advert script.</b> This screen films ONE short clip, so VIDORA will turn your text into a single
+          opening shot. For the whole advert (scenes, captions, music, up to 2 minutes) use the Director.
+          <div style={{ marginTop: 10 }}>
+            <Button variant="primary" onClick={() => { setDirectorIdea(prompt.trim()); go("director"); }}>Make the full advert in Director →</Button>
+          </div>
+        </div>
+      )}
 
       <button className="link-btn" style={{ marginBottom: 18 }} onClick={() => setMode(mode === "text" ? "image" : "text")}>
         {mode === "text" ? "Or animate one of your own photos instead" : "Or generate from text only instead"}

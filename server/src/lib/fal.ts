@@ -62,6 +62,23 @@ export function falCreditMultiplierFor(resolution: FalResolution): number {
   return resolution === "1080p" ? 3 : resolution === "720p" ? 2 : 1;
 }
 
+// Vidora makes business adverts. Every clip is filmed family-friendly whatever the prompt says: fal's own checker only
+// stops nudity, and its prompt rewriter once turned a long script into a lingerie photo shoot.
+const SAFE_NEGATIVE =
+  "nudity, nude, naked, topless, underwear, lingerie, bikini, swimwear, bra, panties, cleavage, revealing clothes, " +
+  "sexual, sexy, seductive, erotic, kissing, intimate, suggestive pose, gore, blood, violence, weapon, " +
+  "distorted face, extra fingers, blurry, low quality, watermark, text, letters";
+const SAFE_SUFFIX = " Family-friendly business commercial; everyone is fully and modestly dressed.";
+
+export function safePrompt(prompt: string): string {
+  const p = prompt.trim();
+  if (p.endsWith(SAFE_SUFFIX.trim())) return p;
+  return (/[.!?]$/.test(p) ? p : p + ".") + SAFE_SUFFIX;
+}
+export function safeNegative(neg?: string): string {
+  return neg && neg.trim() ? `${neg.trim()}, ${SAFE_NEGATIVE}` : SAFE_NEGATIVE;
+}
+
 interface FalCommonOpts {
   prompt: string;
   negativePrompt?: string;
@@ -78,8 +95,9 @@ export async function createTextToVideoTask(
     {
       method: "POST",
       body: JSON.stringify({
-        prompt: opts.prompt,
-        negative_prompt: opts.negativePrompt || undefined,
+        prompt: safePrompt(opts.prompt),
+        negative_prompt: safeNegative(opts.negativePrompt),
+        enable_safety_checker: true,
         aspect_ratio: opts.aspectRatio,
         duration: String(opts.duration),
         resolution: opts.resolution,
@@ -98,8 +116,9 @@ export async function createImageToVideoTask(
     {
       method: "POST",
       body: JSON.stringify({
-        prompt: opts.prompt,
-        negative_prompt: opts.negativePrompt || undefined,
+        prompt: safePrompt(opts.prompt),
+        negative_prompt: safeNegative(opts.negativePrompt),
+        enable_safety_checker: true,
         image_url: opts.imageUrl,
         duration: String(opts.duration),
         resolution: opts.resolution,

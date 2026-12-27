@@ -7,6 +7,7 @@ import { runTextToVideoJob, runImageToVideoJob, falCreditMultiplierFor } from ".
 import { isRunwayConfigured } from "../lib/runway.js";
 import { isFalConfigured } from "../lib/fal.js";
 import { waitUntil } from "@vercel/functions";
+import { blockedReason, condenseToShot, LONG_PROMPT } from "../lib/promptGuard.js";
 
 export const jobsRouter = Router();
 jobsRouter.use(requireAuth);
@@ -42,7 +43,7 @@ const slideshowSchema = z.object({
 });
 
 const aiVideoCommonFields = {
-  prompt: z.string().min(3).max(1000),
+  prompt: z.string().trim().min(3).max(8000),
   negativePrompt: z.string().max(500).optional(),
   duration: z.number().min(4).max(10),
   resolution: z.enum(["480p", "720p", "1080p"]).optional(),
@@ -79,6 +80,14 @@ jobsRouter.post("/", async (req: AuthedRequest, res) => {
   }
   const { projectId, type, params } = parsed.data;
 
+  if (type !== "SLIDESHOW_VIDEO") {
+    const blocked = blockedReason(params.prompt, params.negativePrompt);
+    if (blocked) {
+      res.status(400).json({ error: blocked });
+      return;
+    }
+  }
+
   const isAiVideo = type === "TEXT_TO_VIDEO" || type === "IMAGE_TO_VIDEO";
   if (isAiVideo && !isFalConfigured() && !isRunwayConfigured()) {
     res.status(503).json({ error: "AI video generation isn't configured on this server yet. Please try again shortly." });
@@ -109,6 +118,14 @@ jobsRouter.post("/", async (req: AuthedRequest, res) => {
   if (user.credits < estimate) {
     res.status(402).json({ error: "Not enough credits for this generation.", creditsRequired: estimate, creditsAvailable: user.credits });
     return;
+  }
+
+  // A whole advert brief pasted here becomes one filmable shot (kept with the job so the customer sees what was filmed).
+  if (isAiVideo && params.prompt.length > LONG_PROMPT) {
+    const brief = params.prompt;
+    params.prompt = await condenseToShot(brief);
+    (params as Record<string, unknown>).briefShortened = true;
+    (params as Record<string, unknown>).brief = brief.slice(0, 8000);
   }
 
   const job = await db.job.create({

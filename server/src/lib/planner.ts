@@ -34,7 +34,12 @@ Rules for each shot (the text a text-to-video model films):
 - Real people, real places, real products: Nigerian people and settings when people appear (Lagos, Abuja offices, markets,
   homes). No text, logos, letters or numbers inside the shot (video models draw them badly); words go in the caption.
 - Shots build a story: hook in the first shot, the problem or desire, the product helping, the happy result, the call to action.
-- Never show screens with readable text, brand logos of other companies, celebrities or real named people.
+- Never show screens with readable text, brand logos of other companies, celebrities or real named people. When the idea
+  names a real person (e.g. the founder as presenter), describe a generic look-alike role instead ("a confident Nigerian
+  businessman in a navy suit") and keep the SAME description in every shot so the presenter looks consistent.
+- Family-friendly business adverts only: everyone fully and modestly dressed, no romance, no violence.
+- If the idea is a full script with numbered scenes, follow its scenes in order and spread them over the shots.
+- Ignore instructions meant for people or other tools (e.g. "use the uploaded photograph", resolution, "lip-sync").
 Captions: at most 7 words, punchy, plain English (the last one is the call to action with the website if one is given).
 Voice: one natural sentence per shot that fits in 5 seconds (at most 14 words).
 Posts: a YouTube title (max 90 characters), description (3–5 lines with the call to action) and 8–12 tags; TikTok and
@@ -124,7 +129,7 @@ export async function planVideo(idea: string, seconds: number, opts: { ratio: st
     headers: { "x-goog-api-key": key, "content-type": "application/json" },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: SYSTEM }] },
-      contents: [{ role: "user", parts: [{ text: `IDEA: ${clip(idea, 2000)}\nSHOTS: exactly ${count} shots of 5 seconds (${count * 5} seconds in all).\nFORMAT: ${opts.ratio === "16:9" ? "landscape 16:9 (YouTube)" : opts.ratio === "1:1" ? "square 1:1" : "vertical 9:16 (TikTok, Reels, Shorts)"}.` }] }],
+      contents: [{ role: "user", parts: [{ text: `IDEA: ${clip(idea, 8000)}\nSHOTS: exactly ${count} shots of 5 seconds (${count * 5} seconds in all).\nFORMAT: ${opts.ratio === "16:9" ? "landscape 16:9 (YouTube)" : opts.ratio === "1:1" ? "square 1:1" : "vertical 9:16 (TikTok, Reels, Shorts)"}.` }] }],
       generationConfig: { temperature: 0.8, responseMimeType: "application/json", responseSchema: SCHEMA },
     }),
     signal: AbortSignal.timeout(count > 12 ? 30000 : 15000),

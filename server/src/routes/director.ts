@@ -5,6 +5,7 @@ import { db } from "../db.js";
 import { requireAuth, type AuthedRequest } from "../lib/auth.js";
 import { falCreditMultiplierFor, isFalConfigured } from "../lib/fal.js";
 import { MAX_SCENES, planVideo, SCENE_SECONDS } from "../lib/planner.js";
+import { blockedReason } from "../lib/promptGuard.js";
 import { runDirectorJob, type DirectorParams } from "../worker/director.js";
 
 // VIDORA Director: paste an idea → a shot list (POST /director/plan, free) → edit it → a real advert made of AI
@@ -17,7 +18,7 @@ const CREDITS_PER_SECOND = 5;
 const creditsPerScene = (resolution: "480p" | "720p" | "1080p") => SCENE_SECONDS * CREDITS_PER_SECOND * falCreditMultiplierFor(resolution);
 
 const planSchema = z.object({
-  idea: z.string().trim().min(5, "Describe your video in a sentence or two.").max(2000),
+  idea: z.string().trim().min(5, "Describe your video in a sentence or two.").max(8000, "That's very long — please keep the idea under 8,000 characters."),
   seconds: z.number().int().min(5).max(MAX_SCENES * SCENE_SECONDS).default(10),
   ratio: z.enum(["9:16", "16:9", "1:1"]).default("9:16"),
 });
@@ -25,6 +26,8 @@ const planSchema = z.object({
 directorRouter.post("/plan", async (req: AuthedRequest, res) => {
   const b = planSchema.safeParse(req.body ?? {});
   if (!b.success) { res.status(400).json({ error: b.error.issues[0]?.message ?? "Describe your video." }); return; }
+  const blockedIdea = blockedReason(b.data.idea);
+  if (blockedIdea) { res.status(400).json({ error: blockedIdea }); return; }
   const plan = await planVideo(b.data.idea, b.data.seconds, { ratio: b.data.ratio });
   const user = await db.user.findUniqueOrThrow({ where: { id: req.userId! } });
   res.json({ plan, ready: isFalConfigured(), credits: user.credits, prices: { "480p": creditsPerScene("480p"), "720p": creditsPerScene("720p"), "1080p": creditsPerScene("1080p") }, sceneSeconds: SCENE_SECONDS, maxScenes: MAX_SCENES });
@@ -33,7 +36,7 @@ directorRouter.post("/plan", async (req: AuthedRequest, res) => {
 const sceneSchema = z.object({ shot: z.string().trim().min(10).max(900), caption: z.string().trim().max(60).default(""), voice: z.string().trim().max(160).default("") });
 const renderSchema = z.object({
   projectId: z.string().optional(),
-  idea: z.string().trim().max(2000).default(""),
+  idea: z.string().trim().max(8000).default(""),
   title: z.string().trim().min(1).max(100).default("My advert"),
   scenes: z.array(sceneSchema).min(1).max(MAX_SCENES),
   ratio: z.enum(["9:16", "16:9", "1:1"]).default("9:16"),
@@ -48,6 +51,8 @@ directorRouter.post("/render", async (req: AuthedRequest, res) => {
   if (!b.success) { res.status(400).json({ error: b.error.issues[0]?.message ?? "Check your scenes." }); return; }
   if (!isFalConfigured()) { res.status(503).json({ error: "Real AI video isn't switched on yet. Please try again shortly." }); return; }
   const d = b.data;
+  const blocked = blockedReason(...d.scenes.map((s) => s.shot), ...d.scenes.map((s) => s.caption), d.title);
+  if (blocked) { res.status(400).json({ error: blocked }); return; }
   const perScene = creditsPerScene(d.resolution);
   const estimate = d.scenes.length * perScene;
   let project = d.projectId ? await db.project.findFirst({ where: { id: d.projectId, userId: req.userId! } }) : null;
