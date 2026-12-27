@@ -70,6 +70,8 @@ interface Store extends ViewState {
   setCredits: (credits: number) => void;
   startDirector: (input: api.DirectorRenderInput) => Promise<void>;
   startRefilm: (input: { jobId: string; scene: number; shot: string; caption: string; voice: string }) => Promise<void>;
+  startResize: (jobId: string, ratio: api.AdvertRatio) => Promise<void>;
+  showJobResult: (jobId: string, resultAssetId: string) => void;
   startTextToVideo: (opts: {
     projectName: string;
     prompt: string;
@@ -371,6 +373,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  // Another size of a finished advert (free). If that size is already made, it is simply shown.
+  const showJobResult = useCallback((jobId: string, resultAssetId: string) => {
+    setState((s) => ({ ...s, realResultUrl: api.getAssetFileUrl(resultAssetId), realResultJobId: jobId, realJobType: "TEXT_TO_VIDEO", screen: "result" }));
+  }, []);
+  const startResize = useCallback(async (jobId: string, ratio: api.AdvertRatio) => {
+    const name = ratio === "9:16" ? "tall" : ratio === "1:1" ? "square" : "wide";
+    setState((s) => ({ ...s, prog: 0, realJobId: null, realPending: true, realError: null, realResultUrl: null, realResultExpandedPrompt: null, realResultSeed: null, realStatusMessage: `Making the ${name} version`, prevScreen: "result", screen: "generating" }));
+    try {
+      await api.ensureAuth();
+      const { job, projectId } = await api.resizeDirector(jobId, ratio);
+      if (job.status === "COMPLETED" && job.resultAssetId) {
+        setState((s) => ({ ...s, realProjectId: projectId, realPending: false, realResultUrl: api.getAssetFileUrl(job.resultAssetId!), realResultJobId: job.id, realJobType: "TEXT_TO_VIDEO", screen: "result" }));
+        return;
+      }
+      setState((s) => ({ ...s, realProjectId: projectId, realJobId: job.id, realJobType: "TEXT_TO_VIDEO", realPending: false }));
+    } catch (err) {
+      setState((s) => ({ ...s, realPending: false, realError: err instanceof api.ApiError ? err.message : "Couldn't make that size. Please try again." }));
+    }
+  }, []);
+
   const startTextToVideo = useCallback(
     async (opts: {
       projectName: string;
@@ -568,6 +590,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setCredits,
     startDirector,
     startRefilm,
+    startResize,
+    showJobResult,
     startImageToVideo,
     viewProjectResult,
     exportInFormat,

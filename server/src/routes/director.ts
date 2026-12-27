@@ -154,7 +154,9 @@ directorRouter.post("/refilm", async (req: AuthedRequest, res) => {
     const scenes = op.kept.map((k, i) => (i === d.scene
       ? { shot: d.shot, caption: d.caption, voice: d.voice, ...(presenter ? { presenter: true } : {}) }
       : { shot: k.shot, caption: k.caption, voice: k.line, ...(k.presenter ? { presenter: true } : {}) }));
-    const params: DirectorParams = { ...op, scenes, kept: op.kept, refilm: { scene: d.scene, fromJobId: orig.id } };
+    // A re-filmed version is a new cut, so it starts its own family of sizes (resize is dropped).
+    const { resize: _s, ...base } = op;
+    const params: DirectorParams = { ...base, scenes, kept: op.kept, refilm: { scene: d.scene, fromJobId: orig.id } };
     const job = await db.job.create({ data: { projectId: orig.projectId, type: "TEXT_TO_VIDEO", provider: "fal", status: "QUEUED", statusMessage: "Waiting to start", params: params as object, creditsEstimated: price } });
     waitUntil(runDirectorJob(job.id).then(() => notifyJobDone(job.id)));
     res.status(202).json({ job, projectId: orig.projectId, creditsEstimated: price });
@@ -162,4 +164,60 @@ directorRouter.post("/refilm", async (req: AuthedRequest, res) => {
     await db.user.update({ where: { id: req.userId! }, data: { credits: { increment: price } } }).catch(() => {});
     throw err;
   }
+});
+
+// Every size from one advert: the same scenes, voice, music and brand put into another shape (tall, square or wide).
+// Nothing is filmed again, so it's free. All the sizes of one advert hang off the first one (the "original").
+const RUNNING = ["QUEUED", "GENERATING", "EXPORTING"] as const;
+type Ratio = DirectorParams["ratio"];
+async function sizeFamily(userId: string, jobId: string) {
+  const job = await db.job.findFirst({ where: { id: jobId, project: { userId } } });
+  const jp = job?.params as unknown as DirectorParams | undefined;
+  if (!job || !jp?.director) return null;
+  const originalId = jp.resize?.fromJobId ?? job.id;
+  const original = originalId === job.id ? job : await db.job.findFirst({ where: { id: originalId, project: { userId } } });
+  if (!original) return null;
+  const siblings = await db.job.findMany({ where: { projectId: original.projectId, createdAt: { gte: original.createdAt } }, orderBy: { createdAt: "desc" } });
+  const sizes = siblings.filter((j) => j.id === original.id || (j.params as unknown as DirectorParams)?.resize?.fromJobId === original.id);
+  return { original, sizes };
+}
+const sizeView = (j: { id: string; status: string; resultAssetId: string | null; params: unknown }) => ({ jobId: j.id, ratio: (j.params as DirectorParams).ratio, status: j.status, resultAssetId: j.resultAssetId });
+
+directorRouter.get("/sizes/:jobId", async (req: AuthedRequest, res) => {
+  const f = await sizeFamily(req.userId!, String(req.params.jobId));
+  if (!f) { res.status(404).json({ error: "Advert not found." }); return; }
+  const op = f.original.params as unknown as DirectorParams;
+  // Newest of each shape first; failed tries are left out.
+  const seen = new Set<string>();
+  const sizes = f.sizes.filter((j) => j.status !== "FAILED" && j.status !== "CANCELLED").map(sizeView).filter((s) => !seen.has(s.ratio) && !!seen.add(s.ratio));
+  res.json({ originalJobId: f.original.id, canResize: f.original.status === "COMPLETED" && !!op.kept?.length, sizes });
+});
+
+const resizeSchema = z.object({ jobId: z.string().min(1), ratio: z.enum(["9:16", "16:9", "1:1"]) });
+directorRouter.post("/resize", async (req: AuthedRequest, res) => {
+  const b = resizeSchema.safeParse(req.body ?? {});
+  if (!b.success) { res.status(400).json({ error: "Choose tall, square or wide." }); return; }
+  const f = await sizeFamily(req.userId!, b.data.jobId);
+  const op = f?.original.params as unknown as DirectorParams | undefined;
+  if (!f || !op || f.original.status !== "COMPLETED" || !op.kept?.length) {
+    res.status(404).json({ error: "This advert can't be made in other sizes. Only adverts made from 27 Dec 2026 keep their scenes." });
+    return;
+  }
+  const ratio = b.data.ratio as Ratio;
+  // Already made (or being made) in that shape: show that one instead of making it twice.
+  const have = f.sizes.find((j) => (j.params as unknown as DirectorParams).ratio === ratio && (j.status === "COMPLETED" || (RUNNING as readonly string[]).includes(j.status)));
+  if (have) { res.json({ job: have, projectId: have.projectId, existing: true }); return; }
+  // One new size at a time for each account, so the server isn't asked for many at once.
+  const busy = await db.job.findMany({ where: { status: { in: [...RUNNING] }, project: { userId: req.userId! } }, select: { params: true } });
+  if (busy.some((j) => (j.params as unknown as DirectorParams)?.resize)) {
+    res.status(429).json({ error: "Another size is being made. Please wait for it to finish." });
+    return;
+  }
+  const kept = op.kept.map((k) => ({ ...k, ratio: k.ratio ?? op.ratio }));
+  const scenes = kept.map((k) => ({ shot: k.shot, caption: k.caption, voice: k.line, ...(k.presenter ? { presenter: true } : {}) }));
+  const { refilm: _r, ...rest } = op;
+  const params: DirectorParams = { ...rest, ratio, scenes, kept, resize: { fromJobId: f.original.id } };
+  const job = await db.job.create({ data: { projectId: f.original.projectId, type: "TEXT_TO_VIDEO", provider: "fal", status: "QUEUED", statusMessage: "Waiting to start", params: params as object, creditsEstimated: 0 } });
+  waitUntil(runDirectorJob(job.id).then(() => notifyJobDone(job.id)));
+  res.status(202).json({ job, projectId: f.original.projectId, existing: false });
 });

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import * as api from "../lib/api";
 import type { Account as AccountInfo } from "../lib/api";
 import { Button } from "../components/ui";
+import { PasswordInput } from "../components/PasswordInput";
 
 export function Account() {
   const [account, setAccount] = useState<AccountInfo | null>(null);
@@ -133,12 +134,11 @@ export function Account() {
                 style={{ marginBottom: 12 }}
               />
               <div className="section-label" style={{ marginTop: 0 }}>Password</div>
-              <input
-                className="text-input"
-                type="password"
+              <PasswordInput
+                autoComplete="new-password"
                 placeholder="At least 8 characters"
                 value={claimPassword}
-                onChange={(e) => setClaimPassword(e.target.value)}
+                onChange={setClaimPassword}
                 style={{ marginBottom: 14 }}
               />
               {codeSentTo === claimEmail.trim().toLowerCase() && (
@@ -195,9 +195,14 @@ export function Account() {
 
           <div className="section-label">Log in to a different account</div>
           {!showLogin ? (
-            <Button variant="secondary" full onClick={() => setShowLogin(true)}>
-              Log in with email &amp; password
-            </Button>
+            <>
+              <Button variant="secondary" full onClick={() => setShowLogin(true)}>
+                Log in with email &amp; password
+              </Button>
+              <button className="link-btn" style={{ marginTop: 8 }} onClick={() => { setShowLogin(true); setShowReset(true); }}>
+                Forgot password?
+              </button>
+            </>
           ) : (
             <>
               <input
@@ -208,12 +213,11 @@ export function Account() {
                 onChange={(e) => setLoginEmail(e.target.value)}
                 style={{ marginBottom: 10 }}
               />
-              <input
-                className="text-input"
-                type="password"
+              <PasswordInput
+                autoComplete="current-password"
                 placeholder="Password"
                 value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
+                onChange={setLoginPassword}
                 style={{ marginBottom: 12 }}
               />
               {loginError && <p className="disclaimer-note" style={{ color: "var(--danger)" }}>{loginError}</p>}
@@ -255,13 +259,11 @@ export function Account() {
                     style={{ marginBottom: 10, letterSpacing: 4 }}
                     aria-label="Code from your email"
                   />
-                  <input
-                    className="text-input"
-                    type="password"
+                  <PasswordInput
                     autoComplete="new-password"
                     placeholder="New password (at least 8 characters)"
                     value={resetPassword}
-                    onChange={(e) => setResetPassword(e.target.value)}
+                    onChange={setResetPassword}
                     style={{ marginBottom: 12 }}
                     aria-label="New password"
                   />

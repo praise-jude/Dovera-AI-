@@ -465,6 +465,15 @@ export interface DirectorJobParams { director: true; kept?: KeptScene[]; credits
 export async function refilmDirector(input: { jobId: string; scene: number; shot: string; caption: string; voice: string }): Promise<{ job: JobRecord; projectId: string; creditsEstimated: number }> {
   return request("/director/refilm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
 }
+// Every size from one advert: the same scenes in tall, square or wide, free (nothing is filmed again).
+export type AdvertRatio = "9:16" | "16:9" | "1:1";
+export interface AdvertSize { jobId: string; ratio: AdvertRatio; status: string; resultAssetId: string | null }
+export async function getAdvertSizes(jobId: string): Promise<{ originalJobId: string; canResize: boolean; sizes: AdvertSize[] }> {
+  return request(`/director/sizes/${encodeURIComponent(jobId)}`);
+}
+export async function resizeDirector(jobId: string, ratio: AdvertRatio): Promise<{ job: JobRecord; projectId: string; existing: boolean }> {
+  return request("/director/resize", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jobId, ratio }) });
+}
 // Brand kit: logo, colour, name, website and tagline, saved once and put on every Director advert.
 export interface BrandKit { name: string; website: string; tagline: string; color: string; logoAssetId?: string }
 export async function getBrand(): Promise<BrandKit | null> {

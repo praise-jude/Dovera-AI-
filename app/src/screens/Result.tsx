@@ -112,6 +112,57 @@ function RefilmScenes({ jobId, onWatch }: { jobId: string; onWatch: (sec: number
   );
 }
 
+// Every size from one advert: tall, square and wide versions of the same scenes, made free and kept together.
+const SIZES: { ratio: api.AdvertRatio; name: string; where: string }[] = [
+  { ratio: "9:16", name: "Tall 9:16", where: "TikTok, Reels, Shorts, WhatsApp Status" },
+  { ratio: "1:1", name: "Square 1:1", where: "Instagram and Facebook feed" },
+  { ratio: "16:9", name: "Wide 16:9", where: "YouTube, websites, TV screens" },
+];
+function AdvertSizes({ jobId }: { jobId: string }) {
+  const { startResize, showJobResult } = useStore();
+  const [info, setInfo] = useState<{ canResize: boolean; sizes: api.AdvertSize[] } | null>(null);
+  useEffect(() => {
+    let off = false;
+    setInfo(null);
+    api.getAdvertSizes(jobId).then((r) => { if (!off) setInfo(r); }, () => undefined);
+    return () => { off = true; };
+  }, [jobId]);
+  if (!info || (!info.canResize && info.sizes.length < 2)) return null;
+  return (
+    <div className="plan-card" style={{ margin: "12px 0" }}>
+      <div className="plan-card-header"><span>Every size</span><span className="mono plan-badge">FREE · NOTHING IS FILMED AGAIN</span></div>
+      <p className="plan-row-desc" style={{ padding: "8px 14px 0", whiteSpace: "normal" }}>
+        The same advert for every app: same scenes, voice, music and brand, fitted to each shape. Nothing is cut off.
+      </p>
+      <div className="plan-rows">
+        {SIZES.map((sz) => {
+          const have = info.sizes.find((s) => s.ratio === sz.ratio);
+          const showing = have?.jobId === jobId;
+          const ready = have?.status === "COMPLETED" && have.resultAssetId;
+          return (
+            <div key={sz.ratio} className="plan-row" style={{ alignItems: "center", flexWrap: "wrap" }}>
+              <div className="plan-row-body" style={{ flex: 1, minWidth: 0 }}>
+                <div className="plan-row-name">{sz.name}{showing ? " · showing" : ""}</div>
+                <div className="plan-row-desc" style={{ whiteSpace: "normal" }}>{sz.where}</div>
+              </div>
+              {ready ? (
+                <>
+                  {!showing && <button className="plan-row-edit" onClick={() => showJobResult(have.jobId, have.resultAssetId!)} aria-label={`Watch the ${sz.name} version`}>watch</button>}
+                  <a className="plan-row-edit" style={{ alignSelf: "center" }} href={api.getAssetFileUrl(have.resultAssetId!)} download={`vidora-${sz.ratio.replace(":", "x")}.mp4`} aria-label={`Download the ${sz.name} version`}>download</a>
+                </>
+              ) : have ? (
+                <span className="plan-row-desc">being made…</span>
+              ) : info.canResize ? (
+                <button className="plan-row-edit" onClick={() => startResize(jobId, sz.ratio)} aria-label={`Make the ${sz.name} version`}>make it · free</button>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function Result() {
   const {
     go,
@@ -191,6 +242,7 @@ export function Result() {
         </a>
       )}
 
+      {realResultUrl && realResultJobId && realJobType === "TEXT_TO_VIDEO" && <AdvertSizes jobId={realResultJobId} />}
       {realResultUrl && realResultJobId && realJobType === "TEXT_TO_VIDEO" && <RefilmScenes jobId={realResultJobId} onWatch={watch} />}
 
       {realResultUrl && realPosts && <ReadyPosts posts={realPosts} />}

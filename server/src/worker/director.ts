@@ -1,6 +1,7 @@
 import ffmpegPath from "@ffmpeg-installer/ffmpeg";
 import ffmpeg from "fluent-ffmpeg";
 import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { chmod, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -43,14 +44,17 @@ export interface DirectorParams {
   brand?: { color: string; logoAssetId?: string }; // the customer's brand kit, copied in when the advert was ordered
   kept?: KeptScene[]; // every scene of the finished advert, saved so one scene can be re-filmed later
   refilm?: { scene: number; fromJobId: string }; // film only this scene again; the others come from `kept`
+  resize?: { fromJobId: string }; // the same advert in another shape: every scene comes from `kept`, nothing is filmed
 }
 
 // One scene of a finished advert, kept in storage: its clip and its fitted voice line (lipSync: said on camera,
 // so the voice starts with the scene; otherwise it's voice-over that starts a moment in).
-export interface KeptScene { clip: string; voice?: string; lipSync?: boolean; shot: string; caption: string; line: string; presenter?: boolean }
+// ratio: the shape the clip was filmed in (missing on adverts kept before sizes existed: the advert's own shape).
+export interface KeptScene { clip: string; voice?: string; lipSync?: boolean; shot: string; caption: string; line: string; presenter?: boolean; ratio?: DirectorParams["ratio"] }
 
 const SIZE: Record<DirectorParams["ratio"], { w: number; h: number }> = { "9:16": { w: 720, h: 1280 }, "16:9": { w: 1280, h: 720 }, "1:1": { w: 1080, h: 1080 } };
 const END_SECONDS = 3;
+export const SHAPE_NAME: Record<DirectorParams["ratio"], string> = { "9:16": "tall", "1:1": "square", "16:9": "wide" };
 
 const filterPath = (p: string) => p.replace(/\\/g, "/").replace(/:/g, "\\:").replace(/'/g, "\\'");
 
@@ -80,7 +84,9 @@ export type CapFile = { file: string; chars: number } | null;
 // brand (optional): caption colours; a logo input shown in the top corner of every scene; the end card's background
 // colour and a bigger logo input centred above its text.
 export interface BrandStyle { look: Look; logo?: number; endColor?: string; endLogo?: number }
-export function joinGraph(n: number, sz: { w: number; h: number }, captions: CapFile[], end: { image: boolean; text: CapFile; sub: CapFile } | null, brand?: BrandStyle) {
+// fills[i]: scene i was filmed in another shape, so it is shown whole over a blurred, darker copy of itself that fills
+// the frame (cropping a tall clip to wide would cut off heads and most of the picture).
+export function joinGraph(n: number, sz: { w: number; h: number }, captions: CapFile[], end: { image: boolean; text: CapFile; sub: CapFile } | null, brand?: BrandStyle, fills: boolean[] = []) {
   const { w, h } = sz;
   const look = brand?.look ?? PLAIN;
   const size = Math.round(Math.min(w, h) * 0.06);
@@ -89,7 +95,13 @@ export function joinGraph(n: number, sz: { w: number; h: number }, captions: Cap
   for (let i = 0; i < n; i++) {
     const c = captions[i];
     const cap = c ? `,${caption(c.file, w, h, "h*0.78", fitSize(c.chars, w, size), look)}` : "";
-    parts.push(`[${i}:v]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,fps=30,trim=duration=${SCENE_SECONDS},setpts=PTS-STARTPTS${cap}[v${i}]`);
+    const tail = `setsar=1,fps=30,trim=duration=${SCENE_SECONDS},setpts=PTS-STARTPTS${cap}[v${i}]`;
+    if (fills[i]) {
+      parts.push(`[${i}:v]setsar=1,split=2[s${i}a][s${i}b]`);
+      parts.push(`[s${i}a]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},boxblur=20:2,eq=brightness=-0.12[bg${i}]`);
+      parts.push(`[s${i}b]scale=${w}:${h}:force_original_aspect_ratio=decrease[fg${i}]`);
+      parts.push(`[bg${i}][fg${i}]overlay=(W-w)/2:(H-h)/2,${tail}`);
+    } else parts.push(`[${i}:v]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},${tail}`);
     labels.push(`[v${i}]`);
   }
   if (end) {
@@ -116,25 +128,41 @@ export function joinGraph(n: number, sz: { w: number; h: number }, captions: Cap
   return parts.join(";");
 }
 
-// The sound: music (looped, faded out, quieter under a voice) and each scene's voice line placed at its scene's start.
+// The sound: each scene's own sound (the video maker films sound with the picture; softer under a voice line), music
+// (looped, faded out, quieter under a voice) and each scene's voice line placed at its scene's start.
+// Loud like other adverts on TikTok and YouTube: every voice line and the music are first brought to the same loudness
+// (about -14 LUFS, so a quiet recording or a quiet song comes out as loud as any other), then a limiter stops clipping.
 // Written for the 2018 ffmpeg on the server: every branch is padded to the advert's length, so amix's 1/n is undone by volume=n.
-export function audioGraph(total: number, music: number | null, voices: { input: number; start: number }[]): string | null {
+export const LOUD = { voice: -14, music: -14, scene: -16, underVoice: 0.3, musicUnderScenes: 0.5, ceiling: 0.97 };
+export function audioGraph(total: number, music: number | null, voices: { input: number; start: number }[], scenes: { input: number; start: number; underVoice: boolean }[] = []): string | null {
   const fmt = "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo";
+  const norm = (lufs: number) => `loudnorm=I=${lufs}:TP=-1.5:LRA=11,aresample=44100,${fmt}`;
   const parts: string[] = [];
   const bus: string[] = [];
   if (music != null) {
-    parts.push(`[${music}:a]${fmt},atrim=duration=${total},afade=t=out:st=${Math.max(0, total - 1.5)}:d=1.5,volume=${voices.length ? 0.25 : 0.8}[mus]`);
+    parts.push(`[${music}:a]${fmt},atrim=duration=${total},${norm(LOUD.music)},afade=t=out:st=${Math.max(0, total - 1.5)}:d=1.5,volume=${voices.length ? LOUD.underVoice : scenes.length ? LOUD.musicUnderScenes : 1}[mus]`);
     bus.push("[mus]");
   }
+  scenes.forEach((c, k) => {
+    const ms = Math.round(c.start * 1000);
+    parts.push(`[${c.input}:a]${fmt},atrim=duration=${SCENE_SECONDS},${norm(LOUD.scene)},afade=t=in:d=0.08,afade=t=out:st=${SCENE_SECONDS - 0.12}:d=0.12,volume=${c.underVoice ? LOUD.underVoice : 1},adelay=${ms}|${ms},apad,atrim=duration=${total}[sc${k}]`);
+    bus.push(`[sc${k}]`);
+  });
   voices.forEach((v, k) => {
     const ms = Math.round(v.start * 1000);
-    parts.push(`[${v.input}:a]${fmt},volume=1.8,adelay=${ms}|${ms},apad,atrim=duration=${total}[vo${k}]`);
+    parts.push(`[${v.input}:a]${fmt},${norm(LOUD.voice)},adelay=${ms}|${ms},apad,atrim=duration=${total}[vo${k}]`);
     bus.push(`[vo${k}]`);
   });
   if (!bus.length) return null;
-  if (bus.length === 1) parts.push(`${bus[0]}apad,atrim=duration=${total},alimiter=limit=0.8:level=0[aout]`);
-  else parts.push(`${bus.join("")}amix=inputs=${bus.length}:duration=longest:dropout_transition=0,volume=${bus.length},atrim=duration=${total},alimiter=limit=0.8:level=0[aout]`);
+  const limit = `alimiter=limit=${LOUD.ceiling}:level=0`;
+  if (bus.length === 1) parts.push(`${bus[0]}apad,atrim=duration=${total},${limit}[aout]`);
+  else parts.push(`${bus.join("")}amix=inputs=${bus.length}:duration=longest:dropout_transition=0,volume=${bus.length},atrim=duration=${total},${limit}[aout]`);
   return parts.join(";");
+}
+
+// Whether a clip has a sound track (fal's clips usually do; an ffmpeg graph fails on a missing one).
+export function hasAudio(file: string): Promise<boolean> {
+  return new Promise((res) => execFile(ffmpegPath.path, ["-hide_banner", "-i", file], (_e, _o, err) => res(/Stream #\S+.*Audio:/.test(String(err)))));
 }
 
 // A voice line cut to its scene: silence trimmed off both ends, sped up (at most 1.4x) when it runs past the slot.
@@ -191,7 +219,7 @@ export async function runDirectorJob(jobId: string): Promise<void> {
   const p = job.params as unknown as DirectorParams;
   const userId = job.project.userId;
   const workDir = await mkdtemp(join(tmpdir(), "vidora-dir-"));
-  type Clip = { file: string; caption: string; voice: string; voiceFile?: string; lipSync?: boolean; cost: number; keptClip?: string; keptVoice?: string };
+  type Clip = { file: string; caption: string; voice: string; voiceFile?: string; lipSync?: boolean; cost: number; keptClip?: string; keptVoice?: string; ratio: DirectorParams["ratio"] };
   const made: Clip[] = [];
   const shared: string[] = [];
   try {
@@ -199,7 +227,7 @@ export async function runDirectorJob(jobId: string): Promise<void> {
     // "You on camera": the presenter photo is made ready once and given fal a short-lived link.
     let photoUrl: string | null = null;
     const target = p.refilm?.scene ?? -1;
-    const filming = (i: number) => !p.refilm || i === target;
+    const filming = (i: number) => !p.resize && (!p.refilm || i === target);
     if (p.scenes.some((s, i) => s.presenter && filming(i))) {
       const a = p.presenterAssetId && p.voice ? await db.asset.findFirst({ where: { id: p.presenterAssetId, userId, kind: "IMAGE" } }) : null;
       if (!a) throw new UserFacingError("The presenter photo couldn't be found. Your credits were given back — please choose the photo again.");
@@ -219,7 +247,7 @@ export async function runDirectorJob(jobId: string): Promise<void> {
       if (!res.ok) throw new Error(`talking photo download ${res.status}`);
       const file = join(workDir, `scene-${i}.mp4`);
       await writeFile(file, Buffer.from(await res.arrayBuffer()));
-      return { file, caption: sc.caption, voice: sc.voice, voiceFile: fit, lipSync: true, cost: p.creditsPerPresenterScene ?? p.creditsPerScene };
+      return { file, caption: sc.caption, voice: sc.voice, voiceFile: fit, lipSync: true, cost: p.creditsPerPresenterScene ?? p.creditsPerScene, ratio: p.ratio };
     };
     let presenterFellBack = 0;
     // 1. One real clip per scene, 3 scenes filmed at the same time, kept in order. A scene that fails is tried once
@@ -228,8 +256,9 @@ export async function runDirectorJob(jobId: string): Promise<void> {
     let done = 0, next = 0, stop: unknown = null;
     // Re-filming one scene: the other scenes (and their voices) are taken from the advert as it was. The re-filmed
     // scene keeps its recorded voice when its line didn't change, so no new voice is needed.
-    if (p.refilm) {
-      if (!p.kept || p.kept.length !== p.scenes.length || target < 0 || target >= p.scenes.length) throw new UserFacingError("This advert's scenes couldn't be found. Your credits were given back.");
+    // Another size: every scene (and voice) is taken from the advert as it was, and only the shape changes.
+    if (p.refilm || p.resize) {
+      if (!p.kept || p.kept.length !== p.scenes.length || (p.refilm && (target < 0 || target >= p.scenes.length))) throw new UserFacingError("This advert's scenes couldn't be found. Your credits were given back.");
       await Promise.all(p.kept.map(async (k, i) => {
         if (i === target) {
           if (k.voice && k.line.trim() === p.scenes[i].voice.trim()) await downloadToLocalFile(k.voice, join(workDir, `voice-${i}.wav`));
@@ -239,7 +268,7 @@ export async function runDirectorJob(jobId: string): Promise<void> {
         await downloadToLocalFile(k.clip, file);
         let voiceFile: string | undefined;
         if (k.voice) { voiceFile = join(workDir, `kept-voice-${i}.wav`); await downloadToLocalFile(k.voice, voiceFile); }
-        clips[i] = { file, caption: p.scenes[i].caption, voice: p.scenes[i].voice, voiceFile, lipSync: k.lipSync, cost: 0, keptClip: k.clip, keptVoice: k.voice };
+        clips[i] = { file, caption: p.scenes[i].caption, voice: p.scenes[i].voice, voiceFile, lipSync: k.lipSync, cost: 0, keptClip: k.clip, keptVoice: k.voice, ratio: k.ratio ?? p.ratio };
       }));
     }
     const filmOne = async (i: number) => {
@@ -276,13 +305,13 @@ export async function runDirectorJob(jobId: string): Promise<void> {
           const file = join(workDir, `scene-${i}.mp4`);
           await writeFile(file, Buffer.from(await res.arrayBuffer()));
           const fit = join(workDir, `voice-${i}.wav`); // already recorded for a presenter try, or kept from before
-          clips[i] = { file, caption: sc.caption, voice: sc.voice ?? "", voiceFile: existsSync(fit) && sc.voice?.trim() ? fit : undefined, cost: p.creditsPerScene };
+          clips[i] = { file, caption: sc.caption, voice: sc.voice ?? "", voiceFile: existsSync(fit) && sc.voice?.trim() ? fit : undefined, cost: p.creditsPerScene, ratio: p.ratio };
         }
       }
       done++;
       await setJob(jobId, { status: "GENERATING", progress: Math.round(5 + (done / p.scenes.length) * 80), statusMessage: `Filmed ${done} of ${p.scenes.length} scenes` }).catch(() => {});
     };
-    await setJob(jobId, { status: "GENERATING", progress: 5, statusMessage: p.refilm ? `Re-filming scene ${target + 1}` : `Filming ${p.scenes.length} scenes` });
+    await setJob(jobId, { status: "GENERATING", progress: 5, statusMessage: p.resize ? `Making the ${SHAPE_NAME[p.ratio]} version` : p.refilm ? `Re-filming scene ${target + 1}` : `Filming ${p.scenes.length} scenes` });
     await Promise.all(Array.from({ length: Math.min(3, p.scenes.length) }, async () => {
       while (!stop && next < p.scenes.length) {
         const i = next++;
@@ -335,7 +364,8 @@ export async function runDirectorJob(jobId: string): Promise<void> {
     // Voice-over: each line read by the chosen voice, two at a time. A line that can't be voiced is left out.
     const voiceFiles: { file: string; start: number }[] = [];
     let voiceMissed = 0;
-    if (p.voice) {
+    // (Not for another size: it is the same advert, so a line that couldn't be voiced before stays out.)
+    if (p.voice && !p.resize) {
       await setJob(jobId, { status: "EXPORTING", progress: 89, statusMessage: "Recording the voice-over" }).catch(() => {});
       const lines = made.map((m, i) => ({ i, text: m.voiceFile ? "" : m.voice.trim() })).filter((l) => l.text);
       let k = 0;
@@ -354,6 +384,9 @@ export async function runDirectorJob(jobId: string): Promise<void> {
     // A line said on camera starts with its scene so it matches the lips; voice-over starts a moment in.
     made.forEach((m, i) => { if (m.voiceFile) voiceFiles.push({ file: m.voiceFile, start: i * SCENE_SECONDS + (m.lipSync ? 0 : 0.15) }); });
     const total = made.length * SCENE_SECONDS + (end ? END_SECONDS : 0);
+    // Each scene keeps its own filmed sound; a scene said on camera already has the voice in its clip's sound, which
+    // is added separately as its voice line, so its clip sound is left out.
+    const sceneSound = await Promise.all(made.map(async (m) => !m.lipSync && (await hasAudio(m.file))));
     const out = join(workDir, "advert.mp4");
     await new Promise<void>((resolve, reject) => {
       const cmd = ffmpeg();
@@ -369,11 +402,12 @@ export async function runDirectorJob(jobId: string): Promise<void> {
       const endLogoIn = logoBig ? nextInput++ : undefined;
       if (logoBig) cmd.input(logoBig).inputOptions(["-loop 1", "-framerate 30", `-t ${END_SECONDS}`]);
       const brand: BrandStyle | undefined = p.brand ? { look: brandLook(p.brand.color), logo: logoIn, endColor: p.brand.color, endLogo: endLogoIn } : undefined;
-      let graph = joinGraph(made.length, sz, capFiles, end, brand);
+      let graph = joinGraph(made.length, sz, capFiles, end, brand, made.map((m) => m.ratio !== p.ratio));
       const maps = ["-map [out]"];
       const mi = made.length + (endImage ? 1 : 0);
       const firstVoice = mi + (music ? 1 : 0);
-      const sound = audioGraph(total, music ? mi : null, voiceFiles.map((v, k) => ({ input: firstVoice + k, start: v.start })));
+      const scenes = made.flatMap((m, i) => (sceneSound[i] ? [{ input: i, start: i * SCENE_SECONDS, underVoice: !!m.voiceFile }] : []));
+      const sound = audioGraph(total, music ? mi : null, voiceFiles.map((v, k) => ({ input: firstVoice + k, start: v.start })), scenes);
       if (sound) { graph += ";" + sound; maps.push("-map [aout]"); }
       cmd.complexFilter(graph)
         .outputOptions([...maps, "-c:v libx264", "-preset veryfast", "-crf 23", "-pix_fmt yuv420p", "-movflags +faststart", ...(sound ? ["-c:a aac", "-b:a 128k", "-shortest"] : []), "-threads 2"])
@@ -407,7 +441,7 @@ export async function runDirectorJob(jobId: string): Promise<void> {
         if (!m.keptClip) await uploadLocalFile(clip, m.file, "video/mp4");
         let voice = m.keptVoice;
         if (!voice && m.voiceFile) { voice = storagePathFor(userId, `scenes/${randomUUID()}.wav`); await uploadLocalFile(voice, m.voiceFile, "audio/wav"); }
-        kept.push({ clip, ...(voice ? { voice } : {}), ...(m.lipSync ? { lipSync: true, presenter: true } : {}), shot: sc.shot, caption: m.caption, line: m.voice });
+        kept.push({ clip, ...(voice ? { voice } : {}), ...(m.lipSync ? { lipSync: true, presenter: true } : {}), shot: sc.shot, caption: m.caption, line: m.voice, ratio: m.ratio });
       }
     } catch (err) { kept = undefined; console.error(`[director ${jobId}] keeping scenes:`, err); }
     const charged = made.reduce((sum, m) => sum + m.cost, 0);
@@ -416,7 +450,7 @@ export async function runDirectorJob(jobId: string): Promise<void> {
     await setJob(jobId, {
       status: "COMPLETED", progress: 100, resultAssetId: asset.id, thumbnailAssetId, creditsCharged: charged,
       ...(kept ? { params: { ...p, kept } as object } : {}),
-      statusMessage: p.refilm ? `Done — scene ${target + 1} re-filmed` : [
+      statusMessage: p.resize ? `Done — ${SHAPE_NAME[p.ratio]} version` : p.refilm ? `Done — scene ${target + 1} re-filmed` : [
         made.length < p.scenes.length ? `${p.scenes.length - made.length} scene(s) couldn't be filmed and weren't charged` : "",
         voiceMissed ? `${voiceMissed} voice line(s) couldn't be recorded` : "",
         presenterFellBack ? `${presenterFellBack} presenter scene(s) were filmed as normal scenes and charged less` : "",
