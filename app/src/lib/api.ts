@@ -405,11 +405,17 @@ export interface PlatformPosts {
   instagram: { caption: string; hashtags: string[] };
   facebook: { caption: string };
 }
-export interface DirectorPlan { title: string; scenes: DirectorScene[]; posts: PlatformPosts; by: "gemini" | "built-in" }
+export interface DirectorPlan { title: string; scenes: DirectorScene[]; posts: PlatformPosts; by: "gemini" | "built-in" | "template"; untranslated?: boolean }
 export interface DirectorPlanResponse { plan: DirectorPlan; ready: boolean; credits: number; prices: Record<AiVideoResolution, number>; presenterPrices?: Record<AiVideoResolution, number>; sceneSeconds: number; maxScenes: number }
 
-export async function planDirector(idea: string, seconds: number, ratio: TextToVideoRatio): Promise<DirectorPlanResponse> {
-  return request("/director/plan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idea, seconds, ratio }) });
+export interface TemplateFill { id: string; name: string; offer: string; city: string; contact: string }
+export async function planDirector(idea: string, seconds: number, ratio: TextToVideoRatio, template?: TemplateFill, language: LangId = "en"): Promise<DirectorPlanResponse> {
+  return request("/director/plan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idea, seconds, ratio, language, ...(template ? { template } : {}) }) });
+}
+// Industry templates: ready adverts for kinds of Nigerian business (restaurant, salon, real estate…).
+export interface AdvertTemplate { id: string; label: string; emoji: string; offerHint: string }
+export async function getTemplates(): Promise<AdvertTemplate[]> {
+  return (await request<{ templates: AdvertTemplate[] }>("/director/templates")).templates;
 }
 
 // VIDORA's own music, free to use in any video.
@@ -426,6 +432,7 @@ export async function useStockMusic(id: string): Promise<UploadedAsset> {
 }
 
 export interface DirectorRenderInput {
+  language?: LangId;
   idea: string;
   title: string;
   scenes: DirectorScene[];
@@ -446,12 +453,17 @@ export const VOICES: { id: VoiceId; label: string }[] = [
   { id: "deep", label: "Man · deep" }, { id: "lively", label: "Man · lively" },
   { id: "firm", label: "Woman · firm" }, { id: "bright", label: "Woman · bright" },
 ];
-export async function voicePreview(voice: VoiceId, text: string): Promise<Blob> {
+// The language of an advert's words and voice. Shots are always described in English for the video maker.
+export type LangId = "en" | "pcm" | "yo" | "ig" | "ha";
+export const LANGUAGES: { id: LangId; label: string; voiceBeta?: boolean }[] = [
+  { id: "en", label: "English" }, { id: "pcm", label: "Pidgin" }, { id: "yo", label: "Yorùbá", voiceBeta: true }, { id: "ig", label: "Igbo" }, { id: "ha", label: "Hausa" },
+];
+export async function voicePreview(voice: VoiceId, text: string, language: LangId = "en"): Promise<Blob> {
   const token = getToken();
   const res = await fetch(`${API_BASE}/director/voice-preview`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify({ voice, text }),
+    body: JSON.stringify({ voice, text, language }),
   });
   if (!res.ok) {
     const body = await res.json().catch(() => null);

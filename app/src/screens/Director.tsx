@@ -29,6 +29,9 @@ export function Director() {
   const [seconds, setSeconds] = useState(10);
   const [ratio, setRatio] = useState<api.TextToVideoRatio>("9:16");
   const [quality, setQuality] = useState<api.AiVideoResolution>("480p");
+  const [lang, setLang] = useState<api.LangId>("en");
+  const [planLang, setPlanLang] = useState<api.LangId>("en"); // the language the scenes were written in
+  const langOf = (id: api.LangId) => api.LANGUAGES.find((l) => l.id === id)!;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [res, setRes] = useState<api.DirectorPlanResponse | null>(null);
@@ -50,13 +53,13 @@ export function Director() {
     const line = (scenes.find((s) => s.voice?.trim())?.voice?.trim() || "Welcome to your new advert, made with VIDORA.").slice(0, 160);
     const a = player.current ?? (player.current = new Audio());
     a.pause();
-    const known = heard.current.get(v + "|" + line);
+    const known = heard.current.get(v + "|" + planLang + "|" + line);
     if (known) { a.src = known; a.play().catch(() => setVoiceErr("Tap the voice again to hear it.")); return; }
     a.src = SILENT; a.play().catch(() => {});
     setHearing(v);
     try {
-      const url = URL.createObjectURL(await api.voicePreview(v, line));
-      heard.current.set(v + "|" + line, url);
+      const url = URL.createObjectURL(await api.voicePreview(v, line, planLang));
+      heard.current.set(v + "|" + planLang + "|" + line, url);
       a.src = url;
       await a.play().catch(() => setVoiceErr("Ready — tap the voice again to hear it."));
     } catch (x) {
@@ -90,6 +93,17 @@ export function Director() {
   useEffect(() => {
     api.ensureAuth().then(() => api.getBrand()).then((k) => { setKit(k); setUseBrand(!!k); }, () => setKit(null));
   }, []);
+  // Industry templates: pick a kind of business, fill in four boxes, get written scenes at once.
+  const [templates, setTemplates] = useState<api.AdvertTemplate[] | null>(null);
+  const [tpl, setTpl] = useState<api.AdvertTemplate | null>(null);
+  const [fill, setFill] = useState({ name: "", offer: "", city: "Lagos", contact: "" });
+  useEffect(() => { api.ensureAuth().then(() => api.getTemplates()).then(setTemplates, () => setTemplates([])); }, []);
+  const pickTemplate = (t: api.AdvertTemplate) => {
+    if (tpl?.id === t.id) { setTpl(null); return; }
+    setTpl(t); setErr("");
+    // The brand kit's name and website are filled in for them.
+    setFill((f) => ({ ...f, name: f.name || kit?.name || "", contact: f.contact || kit?.website || "" }));
+  };
   const [mine, setMine] = useState<api.UploadedAsset[] | null>(null);
   const openMusic = () => {
     setShowMusic(!showMusic);
@@ -97,14 +111,18 @@ export function Director() {
   };
 
   const plan = async () => {
-    if (idea.trim().length < 5) { setErr("Describe your video in a sentence or two."); return; }
-    setBusy(true); setErr(""); setDirectorIdea(idea);
+    const f = { name: fill.name.trim(), offer: fill.offer.trim(), city: fill.city.trim() || "Lagos", contact: fill.contact.trim() };
+    if (tpl && f.name.length < 2) { setErr("Write your business name."); return; }
+    if (tpl && f.offer.length < 3) { setErr("Write what you sell or offer."); return; }
+    const text = tpl ? `Advert for ${f.name}, ${tpl.label.toLowerCase()} in ${f.city}. We offer ${f.offer}.${f.contact ? ` Contact: ${f.contact}.` : ""}` : idea.trim();
+    if (text.length < 5) { setErr("Describe your video in a sentence or two."); return; }
+    setBusy(true); setErr(""); setDirectorIdea(text);
     try {
       await api.ensureAuth();
-      const r = await api.planDirector(idea.trim(), seconds, ratio);
-      setRes(r); setScenes(r.plan.scenes); setTitle(r.plan.title);
-      const site = /([a-z0-9-]+\.)+(com|ng|net|org|io|africa)(\.ng)?/i.exec(idea)?.[0] ?? "";
-      setEndText(useBrand && kit ? kit.website || kit.name || site : site);
+      const r = await api.planDirector(text, seconds, ratio, tpl ? { id: tpl.id, ...f } : undefined, lang);
+      setRes(r); setScenes(r.plan.scenes); setTitle(r.plan.title); setPlanLang(lang);
+      const site = /([a-z0-9-]+\.)+(com|ng|net|org|io|africa)(\.ng)?/i.exec(text)?.[0] ?? "";
+      setEndText(useBrand && kit ? kit.website || kit.name || site : tpl ? f.contact || f.name : site);
       setEndSub(useBrand && kit ? kit.tagline : "");
     } catch (x) {
       setErr(x instanceof api.ApiError ? x.message : "Couldn't plan that. Please try again.");
@@ -125,7 +143,7 @@ export function Director() {
     if (!res) return;
     const end = endText.trim();
     startDirector({
-      idea, title: title.trim() || "My advert", scenes: scenes.map((s) => ({ ...s, presenter: isPresenter(s) || undefined })), ratio,
+      language: planLang, idea, title: title.trim() || "My advert", scenes: scenes.map((s) => ({ ...s, presenter: isPresenter(s) || undefined })), ratio,
       ...(presenting && photo ? { presenterAssetId: photo.id, presenterConsent: consent } : {}), resolution: quality, posts: res.plan.posts, ...(music ? { musicAssetId: music.id } : {}), ...(voice ? { voice } : {}),
       ...(end ? { endCard: { text: end, ...(endSub.trim() ? { sub: endSub.trim() } : {}), ...(!useBrand && /royalman/i.test(end) ? { brandImage: "home" } : {}) } } : {}),
       ...(useBrand && kit ? { useBrand: true } : {}),
@@ -142,15 +160,45 @@ export function Director() {
           </div>
         </div>
 
-        <textarea className="prompt-textarea" style={{ ...field, minHeight: 96 }} value={idea} onChange={(e) => setIdea(e.target.value)} rows={4}
-          placeholder="e.g. 30-second advert for Royalman Cloud web hosting: fast websites for Nigerian businesses, free SSL, support on WhatsApp. Website royalmancloud.com"
-          aria-label="Your idea" />
+        {templates && templates.length > 0 && (
+          <>
+            <div className="section-label" style={{ margin: "4px 0 0" }}>Start from a template</div>
+            <div className="answer-chips" style={{ marginLeft: 0 }}>
+              {templates.map((t) => <Chip key={t.id} selected={tpl?.id === t.id} onClick={() => pickTemplate(t)}>{t.emoji} {t.label}</Chip>)}
+            </div>
+          </>
+        )}
+        {tpl ? (
+          <div className="plan-card vup">
+            <div className="plan-card-header"><span>{tpl.emoji} {tpl.label}</span><span className="mono plan-badge">SCENES READY IN SECONDS</span></div>
+            <div style={{ padding: "10px 14px", display: "grid", gap: 8 }}>
+              <input style={{ ...field, fontWeight: 600 }} value={fill.name} maxLength={40} placeholder="Business name" aria-label="Business name" onChange={(e) => setFill({ ...fill, name: e.target.value })} />
+              <input style={field} value={fill.offer} maxLength={120} placeholder={`What you sell, e.g. ${tpl.offerHint}`} aria-label="What you sell or offer" onChange={(e) => setFill({ ...fill, offer: e.target.value })} />
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1.4fr", gap: 8 }}>
+                <input style={field} value={fill.city} maxLength={30} placeholder="City" aria-label="City" onChange={(e) => setFill({ ...fill, city: e.target.value })} />
+                <input style={field} value={fill.contact} maxLength={40} placeholder="Phone or website" aria-label="Phone or website" onChange={(e) => setFill({ ...fill, contact: e.target.value })} />
+              </div>
+              <p className="plan-row-desc" style={{ whiteSpace: "normal", margin: 0 }}>
+                Up to 30 seconds is written for you straight away; longer adverts are planned by the AI. You can change every scene before filming.
+              </p>
+              <button className="link-btn" style={{ justifySelf: "start" }} onClick={() => setTpl(null)}>✕ Write my own idea instead</button>
+            </div>
+          </div>
+        ) : (
+          <textarea className="prompt-textarea" style={{ ...field, minHeight: 96 }} value={idea} onChange={(e) => setIdea(e.target.value)} rows={4}
+            placeholder="e.g. 30-second advert for Royalman Cloud web hosting: fast websites for Nigerian businesses, free SSL, support on WhatsApp. Website royalmancloud.com"
+            aria-label="Your idea" />
+        )}
         <div className="answer-chips" style={{ marginLeft: 0 }}>
           {LENGTHS.map((l) => <Chip key={l.s} selected={seconds === l.s} onClick={() => setSeconds(l.s)}>{l.label}</Chip>)}
         </div>
         <div className="answer-chips" style={{ marginLeft: 0 }}>
           {FORMATS.map((f) => <Chip key={f.r} selected={ratio === f.r} onClick={() => setRatio(f.r)}>{f.label}</Chip>)}
         </div>
+        <div className="answer-chips" style={{ marginLeft: 0 }} role="group" aria-label="Language of the words and voice">
+          {api.LANGUAGES.map((l) => <Chip key={l.id} selected={lang === l.id} onClick={() => setLang(l.id)}>{l.id === "en" ? "🇳🇬 English" : l.label}</Chip>)}
+        </div>
+        {res && lang !== planLang && <span className="plan-row-desc" style={{ color: "var(--warn, #F5B83D)" }}>Press “Plan again” to write the scenes in {langOf(lang).label}.</span>}
         <Button variant={res ? "secondary" : "primary"} full onClick={plan} disabled={busy}>
           {busy ? "Planning your scenes…" : res ? "Plan again" : "Plan my scenes →"}
         </Button>
@@ -160,9 +208,10 @@ export function Director() {
           <div className="plan-card vup">
             <div className="plan-card-header">
               <span>{scenes.length} scenes · {scenes.length * res.sceneSeconds + (endText.trim() ? 3 : 0)}s · {ratio}</span>
-              <span className="mono plan-badge">{res.plan.by === "gemini" ? "AI PLAN" : "DRAFT"}</span>
+              <span className="mono plan-badge">{res.plan.by === "gemini" ? "AI PLAN" : res.plan.by === "template" ? "TEMPLATE" : "DRAFT"}</span>
             </div>
             <div style={{ padding: "10px 14px", display: "grid", gap: 6 }}>
+              {res.plan.untranslated && <span className="plan-row-desc" style={{ whiteSpace: "normal", color: "var(--warn, #F5B83D)" }}>The AI is busy, so these words are in English. Rewrite them in {langOf(planLang).label}, or press “Plan again” in a minute.</span>}
               <label className="plan-row-desc">Title</label>
               <input style={field} value={title} maxLength={100} onChange={(e) => setTitle(e.target.value)} aria-label="Title" />
             </div>
@@ -234,7 +283,8 @@ export function Director() {
                   )}
                 </div>
               )}
-              <label className="plan-row-desc" style={{ marginTop: 6 }}>Voice-over (free): a Nigerian English voice reads each scene's line</label>
+              <label className="plan-row-desc" style={{ marginTop: 6 }}>Voice-over (free): a {planLang === "en" ? "Nigerian English" : langOf(planLang).label} voice reads each scene's line</label>
+              {langOf(planLang).voiceBeta && <span className="plan-row-desc" style={{ whiteSpace: "normal", color: "var(--warn, #F5B83D)" }}>Yorùbá voice is in beta: tap a voice to hear it before filming. If it doesn't sound right, film with words on screen and music instead.</span>}
               <div className="answer-chips" style={{ marginLeft: 0 }}>
                 <Chip selected={!voice} onClick={() => setVoice(null)}>No voice</Chip>
                 {api.VOICES.map((v) => (

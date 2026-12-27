@@ -10,6 +10,10 @@ import { speak, VOICE_IDS, VOICES, type VoiceId } from "../lib/voice.js";
 import { runDirectorJob, type DirectorParams } from "../worker/director.js";
 import { loadBrand } from "./brand.js";
 import { notifyJobDone } from "../lib/notify.js";
+import { templateList, templatePlan } from "../lib/templates.js";
+import { LANG_IDS, LANGUAGES, type LangId } from "../lib/languages.js";
+import { translatePlan } from "../lib/planner.js";
+const langSchema = z.enum(LANG_IDS as [LangId, ...LangId[]]).default("en");
 
 // VIDORA Director: paste an idea → a shot list (POST /director/plan, free) → edit it → a real advert made of AI
 // video clips (POST /director/render, paid in credits, shown before anything is charged).
@@ -27,6 +31,15 @@ const planSchema = z.object({
   idea: z.string().trim().min(5, "Describe your video in a sentence or two.").max(8000, "That's very long — please keep the idea under 8,000 characters."),
   seconds: z.number().int().min(5).max(MAX_SCENES * SCENE_SECONDS).default(10),
   ratio: z.enum(["9:16", "16:9", "1:1"]).default("9:16"),
+  language: langSchema,
+  // An industry template: written scenes filled in with the business's details (see lib/templates.ts).
+  template: z.object({
+    id: z.string().max(30),
+    name: z.string().trim().min(2, "Write your business name.").max(40, "Keep the business name under 40 characters."),
+    offer: z.string().trim().min(3, "Write what you sell or offer.").max(120, "Keep what you offer under 120 characters."),
+    city: z.string().trim().max(30).default("Lagos"),
+    contact: z.string().trim().max(40, "Keep the phone or website under 40 characters.").default(""),
+  }).optional(),
 });
 
 directorRouter.post("/plan", async (req: AuthedRequest, res) => {
@@ -34,16 +47,28 @@ directorRouter.post("/plan", async (req: AuthedRequest, res) => {
   if (!b.success) { res.status(400).json({ error: b.error.issues[0]?.message ?? "Describe your video." }); return; }
   const blockedIdea = blockedReason(b.data.idea);
   if (blockedIdea) { res.status(400).json({ error: blockedIdea }); return; }
-  const plan = await planVideo(b.data.idea, b.data.seconds, { ratio: b.data.ratio });
+  const t = b.data.template;
+  if (t) {
+    const blocked = blockedReason(t.name, t.offer, t.city, t.contact);
+    if (blocked) { res.status(400).json({ error: blocked }); return; }
+  }
+  const language = b.data.language;
+  const written = t ? await templatePlan(t.id, { name: t.name, offer: t.offer, city: t.city || "Lagos", contact: t.contact }, b.data.seconds, b.data.ratio, language) : null;
+  const plan = written
+    ? (written.by === "template" ? await translatePlan(written, language) : written)
+    : await planVideo(b.data.idea, b.data.seconds, { ratio: b.data.ratio, language });
   const user = await db.user.findUniqueOrThrow({ where: { id: req.userId! } });
   res.json({ plan, ready: isFalConfigured(), credits: user.credits, prices: { "480p": creditsPerScene("480p"), "720p": creditsPerScene("720p"), "1080p": creditsPerScene("1080p") }, presenterPrices: presenterPrices(), sceneSeconds: SCENE_SECONDS, maxScenes: MAX_SCENES });
 });
+
+directorRouter.get("/templates", (_req, res) => { res.json({ templates: templateList() }); });
+directorRouter.get("/languages", (_req, res) => { res.json({ languages: LANG_IDS.map((id) => ({ id, name: LANGUAGES[id].name, voiceBeta: LANGUAGES[id].voiceBeta })) }); });
 
 // The voices, and a short free sample of one, so the customer hears it before filming.
 directorRouter.get("/voices", (_req, res) => { res.json({ voices: VOICE_IDS.map((id) => ({ id, label: VOICES[id].label })) }); });
 const previews = new Map<string, number[]>();
 directorRouter.post("/voice-preview", async (req: AuthedRequest, res) => {
-  const b = z.object({ voice: z.enum(VOICE_IDS as [VoiceId, ...VoiceId[]]), text: z.string().trim().min(2).max(160) }).safeParse(req.body ?? {});
+  const b = z.object({ voice: z.enum(VOICE_IDS as [VoiceId, ...VoiceId[]]), text: z.string().trim().min(2).max(160), language: langSchema }).safeParse(req.body ?? {});
   if (!b.success) { res.status(400).json({ error: "Choose a voice and a line to hear." }); return; }
   if (blockedReason(b.data.text)) { res.status(400).json({ error: "That line can't be read out." }); return; }
   // At most 10 samples a minute per person (the free Gemini voice has a daily limit shared by everyone).
@@ -51,7 +76,7 @@ directorRouter.post("/voice-preview", async (req: AuthedRequest, res) => {
   if (recent.length >= 10) { res.status(429).json({ error: "Please wait a minute before trying more voices." }); return; }
   previews.set(req.userId!, [...recent, now]);
   try {
-    const wav = await speak(b.data.text, b.data.voice);
+    const wav = await speak(b.data.text, b.data.voice, fetch, b.data.language);
     res.set({ "content-type": "audio/wav", "cache-control": "no-store" }).send(wav);
   } catch (err) {
     console.error("[voice-preview]", err);
@@ -70,6 +95,7 @@ const renderSchema = z.object({
   endCard: z.object({ text: z.string().trim().min(1).max(60), sub: z.string().trim().max(80).optional(), brandImage: z.string().regex(/^[a-z-]{2,30}$/).optional() }).optional(),
   musicAssetId: z.string().optional(),
   voice: z.enum(VOICE_IDS as [VoiceId, ...VoiceId[]]).optional(),
+  language: langSchema,
   presenterAssetId: z.string().optional(),
   presenterConsent: z.boolean().optional(),
   useBrand: z.boolean().optional(),
@@ -109,7 +135,7 @@ directorRouter.post("/render", async (req: AuthedRequest, res) => {
   }
   try {
     project ??= await db.project.create({ data: { userId: req.userId!, name: d.title } });
-    const params: DirectorParams = { director: true, idea: d.idea, title: d.title, scenes: d.scenes, ratio: d.ratio, resolution: d.resolution, endCard: d.endCard, musicAssetId: d.musicAssetId, voice: d.voice, posts: d.posts, creditsPerScene: perScene,
+    const params: DirectorParams = { director: true, idea: d.idea, title: d.title, scenes: d.scenes, ratio: d.ratio, resolution: d.resolution, endCard: d.endCard, musicAssetId: d.musicAssetId, voice: d.voice, language: d.language, posts: d.posts, creditsPerScene: perScene,
       ...(presenting ? { presenterAssetId: d.presenterAssetId, creditsPerPresenterScene: perPresenter } : {}),
       ...(kit ? { brand: { color: kit.color, ...(kit.logoAssetId ? { logoAssetId: kit.logoAssetId } : {}) } } : {}) };
     const job = await db.job.create({ data: { projectId: project.id, type: "TEXT_TO_VIDEO", provider: "fal", status: "QUEUED", statusMessage: "Waiting to start", params: params as object, creditsEstimated: estimate } });

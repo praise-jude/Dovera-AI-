@@ -3,6 +3,7 @@ import * as api from "../lib/api";
 import { useStore } from "../lib/store";
 import { Button, Chip, Placeholder } from "../components/ui";
 import { IconPlay } from "../components/icons";
+import { SaveAccountReminder } from "../components/SaveAccount";
 
 const EXPORT_FORMATS: { id: "9:16" | "16:9" | "1:1"; label: string }[] = [
   { id: "9:16", label: "9:16" },
@@ -242,6 +243,7 @@ export function Result() {
         </a>
       )}
 
+      {realResultUrl && <SaveAccountReminder why="Your video and credits are only on this device right now." />}
       {realResultUrl && realResultJobId && realJobType === "TEXT_TO_VIDEO" && <AdvertSizes jobId={realResultJobId} />}
       {realResultUrl && realResultJobId && realJobType === "TEXT_TO_VIDEO" && <RefilmScenes jobId={realResultJobId} onWatch={watch} />}
 

@@ -119,5 +119,5 @@ export const SCREEN_META: Record<string, { title: string; subtitle: string }> = 
   "text-to-video": { title: "Prompt → Video", subtitle: "Real AI video generation" },
   "music-library": { title: "My Music & Sounds", subtitle: "Your uploads, real storage" },
   billing: { title: "Credits", subtitle: "Buy credits with Korapay" },
-  account: { title: "Account", subtitle: "Sign in, log out, switch devices" },
+  account: { title: "Account", subtitle: "Sign up, log in, switch devices" },
 };

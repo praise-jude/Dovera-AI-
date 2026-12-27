@@ -34,6 +34,7 @@ const initialState: ViewState = {
   directorIdea: "",
   realPosts: null,
   realResultJobId: null,
+  accountSaved: null,
   realError: null,
 };
 
@@ -72,6 +73,7 @@ interface Store extends ViewState {
   startRefilm: (input: { jobId: string; scene: number; shot: string; caption: string; voice: string }) => Promise<void>;
   startResize: (jobId: string, ratio: api.AdvertRatio) => Promise<void>;
   showJobResult: (jobId: string, resultAssetId: string) => void;
+  setAccountSaved: (saved: boolean) => void;
   startTextToVideo: (opts: {
     projectName: string;
     prompt: string;
@@ -347,8 +349,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const setCredits = useCallback((credits: number) => setState((s) => ({ ...s, credits: credits.toLocaleString() })), []);
   // The real balance from the server as soon as the app opens.
   useEffect(() => {
-    api.ensureAuth().then(() => api.getMe()).then((me) => setCredits(me.credits)).catch(() => {});
+    api.ensureAuth().then(() => api.getAccount()).then((me) => { setCredits(me.credits); setState((s) => ({ ...s, accountSaved: !me.isDeviceAccount })); }).catch(() => {});
   }, [setCredits]);
+  const setAccountSaved = useCallback((saved: boolean) => setState((s) => ({ ...s, accountSaved: saved })), []);
   // VIDORA Director: credits are taken by the server before filming and given back for any scene that fails.
   const startDirector = useCallback(async (input: api.DirectorRenderInput) => {
     setState((s) => ({ ...s, prog: 0, realJobId: null, realPending: true, realError: null, realResultUrl: null, realResultExpandedPrompt: null, realResultSeed: null, realPosts: input.posts ?? null, realStatusMessage: "Sending your scenes", prevScreen: s.screen, screen: "generating" }));
@@ -592,6 +595,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     startRefilm,
     startResize,
     showJobResult,
+    setAccountSaved,
     startImageToVideo,
     viewProjectResult,
     exportInFormat,

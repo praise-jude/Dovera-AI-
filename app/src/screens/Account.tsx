@@ -3,8 +3,10 @@ import * as api from "../lib/api";
 import type { Account as AccountInfo } from "../lib/api";
 import { Button } from "../components/ui";
 import { PasswordInput } from "../components/PasswordInput";
+import { useStore } from "../lib/store";
 
 export function Account() {
+  const { setAccountSaved } = useStore();
   const [account, setAccount] = useState<AccountInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -59,6 +61,7 @@ export function Account() {
       }
       const updated = await api.setCredentials(email, claimPassword, claimCode.trim());
       setAccount(updated);
+      setAccountSaved(true);
       setClaimed(true);
       setClaimNote(null);
     } catch (err) {
@@ -118,10 +121,10 @@ export function Account() {
         <>
           {account.isDeviceAccount ? (
             <>
+              <div style={{ fontSize: 18, fontWeight: 700, margin: "0 2px 6px" }}>Sign up</div>
               <p className="disclaimer-note" style={{ margin: "0 2px 14px" }}>
-                This device has a local account with no email or password of its own yet — your
-                projects only exist here. Set a real email and password to log into the same
-                account from another phone or computer.
+                Save your account with your email and a password, so your videos and credits are never lost and you can
+                log in on any phone or computer. Everything you've made so far stays with you.
               </p>
 
               <div className="section-label" style={{ marginTop: 0 }}>Email</div>
@@ -193,7 +196,7 @@ export function Account() {
             Log out of this device
           </Button>
 
-          <div className="section-label">Log in to a different account</div>
+          <div className="section-label">{account.isDeviceAccount ? "Already have an account? Log in" : "Log in to a different account"}</div>
           {!showLogin ? (
             <>
               <Button variant="secondary" full onClick={() => setShowLogin(true)}>

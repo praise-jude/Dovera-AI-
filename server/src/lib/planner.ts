@@ -3,6 +3,8 @@
 // GEMINI_API_KEY is set; otherwise a simple built-in planner splits the idea into varied camera shots, so Director
 // still works with only a fal.ai key.
 
+import { type LangId, writingRules } from "./languages.js";
+
 export interface Scene {
   shot: string; // what the video model films: subject, action, setting, camera, light, style
   caption: string; // the few words shown on screen
@@ -19,7 +21,9 @@ export interface Plan {
   title: string;
   scenes: Scene[];
   posts: PlatformPosts;
-  by: "gemini" | "built-in";
+  by: "gemini" | "built-in" | "template";
+  // Set when the words were asked for in another language but are in English (the AI was busy): the customer can edit them.
+  untranslated?: boolean;
 }
 
 export const SCENE_SECONDS = 5;
@@ -41,8 +45,8 @@ Rules for each shot (the text a text-to-video model films):
 - Family-friendly business adverts only: everyone fully and modestly dressed, no romance, no violence.
 - If the idea is a full script with numbered scenes, follow its scenes in order and spread them over the shots.
 - Ignore instructions meant for people or other tools (e.g. "use the uploaded photograph", resolution, "lip-sync").
-Captions: at most 7 words, punchy, plain English (the last one is the call to action with the website if one is given).
-Voice: one natural sentence per shot that a narrator reads in under 4 seconds (at most 10 words), in plain Nigerian English.
+Captions: at most 7 words, punchy, plain English unless a LANGUAGE is given (the last one is the call to action with the website if one is given).
+Voice: one natural sentence per shot that a narrator reads in under 4 seconds (at most 10 words), in plain Nigerian English unless a LANGUAGE is given.
 Posts: a YouTube title (max 90 characters), description (3–5 lines with the call to action) and 8–12 tags; TikTok and
 Instagram captions (1–3 short lines, emojis allowed) with 5–10 hashtags each (without #); a Facebook caption (2–4 lines).
 Use only facts from the idea (prices, names, website); never invent prices, phone numbers or claims.
@@ -115,10 +119,12 @@ export function builtInPlan(idea: string, count: number): Plan {
   return cleanPlan({ title: clip(text, 80), scenes, posts: { youtube: { title: clip(text, 90), description: text, tags: [] }, tiktok: { caption: text, hashtags: [] }, instagram: { caption: text, hashtags: [] }, facebook: { caption: text } } }, count, "built-in");
 }
 
-export async function planVideo(idea: string, seconds: number, opts: { ratio: string; fetchImpl?: typeof fetch } = { ratio: "9:16" }): Promise<Plan> {
+export async function planVideo(idea: string, seconds: number, opts: { ratio: string; fetchImpl?: typeof fetch; language?: LangId } = { ratio: "9:16" }): Promise<Plan> {
   const count = scenesFor(seconds);
   const key = process.env.GEMINI_API_KEY;
-  if (!key) return builtInPlan(idea, count);
+  const lang = opts.language ?? "en";
+  const fallback = () => ({ ...builtInPlan(idea, count), ...(lang !== "en" ? { untranslated: true } : {}) });
+  if (!key) return fallback();
   const doFetch = opts.fetchImpl ?? fetch;
   // When one Gemini model is busy (503) the next one is tried, then the built-in plan.
   // Each model gets 15 seconds: when Google is overloaded the main model can take ~50 s just to say "busy".
@@ -130,19 +136,61 @@ export async function planVideo(idea: string, seconds: number, opts: { ratio: st
     headers: { "x-goog-api-key": key, "content-type": "application/json" },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: SYSTEM }] },
-      contents: [{ role: "user", parts: [{ text: `IDEA: ${clip(idea, 8000)}\nSHOTS: exactly ${count} shots of 5 seconds (${count * 5} seconds in all).\nFORMAT: ${opts.ratio === "16:9" ? "landscape 16:9 (YouTube)" : opts.ratio === "1:1" ? "square 1:1" : "vertical 9:16 (TikTok, Reels, Shorts)"}.` }] }],
+      contents: [{ role: "user", parts: [{ text: `IDEA: ${clip(idea, 8000)}\nSHOTS: exactly ${count} shots of 5 seconds (${count * 5} seconds in all).\nFORMAT: ${opts.ratio === "16:9" ? "landscape 16:9 (YouTube)" : opts.ratio === "1:1" ? "square 1:1" : "vertical 9:16 (TikTok, Reels, Shorts)"}.${lang !== "en" ? "\n" + writingRules(lang) : ""}` }] }],
       generationConfig: { temperature: 0.8, responseMimeType: "application/json", responseSchema: SCHEMA },
     }),
     signal: AbortSignal.timeout(count > 12 ? 30000 : 15000),
   }).catch(() => null);
   if (res?.ok) break;
   }
-  if (!res || !res.ok) return builtInPlan(idea, count); // a busy or failing planner never blocks the customer
+  if (!res || !res.ok) return fallback(); // a busy or failing planner never blocks the customer
   const body: any = await res.json().catch(() => null);
   const text = (body?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? "").join("");
   try {
     return cleanPlan(JSON.parse(text), count, "gemini");
   } catch {
-    return builtInPlan(idea, count);
+    return fallback();
   }
+}
+
+// A written plan (a template's) put into another language: title, captions, voice lines and posts. Shots stay in English.
+// When the AI is busy the plan comes back unchanged and marked untranslated, so the customer can still edit and film it.
+const TRANSLATE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    title: { type: "STRING" },
+    lines: { type: "ARRAY", items: { type: "OBJECT", properties: { caption: { type: "STRING" }, voice: { type: "STRING" } }, required: ["caption", "voice"] } },
+    posts: SCHEMA.properties.posts,
+  },
+  required: ["title", "lines", "posts"],
+};
+export async function translatePlan(plan: Plan, lang: LangId, fetchImpl: typeof fetch = fetch): Promise<Plan> {
+  if (lang === "en") return plan;
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) return { ...plan, untranslated: true };
+  const src = { title: plan.title, lines: plan.scenes.map((s) => ({ caption: s.caption, voice: s.voice })), posts: plan.posts };
+  const models = [...new Set([process.env.GEMINI_MODEL || "gemini-flash-latest", "gemini-flash-lite-latest"])];
+  for (const model of models) {
+    const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      method: "POST",
+      headers: { "x-goog-api-key": key, "content-type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: "You translate short Nigerian business adverts. Keep the meaning, the punch and the length (captions at most 7 words, voice lines at most 10 words). Keep the same number of lines in the same order. Answer with JSON only." }] },
+        contents: [{ role: "user", parts: [{ text: `${writingRules(lang)}\nTRANSLATE:\n${JSON.stringify(src)}` }] }],
+        generationConfig: { temperature: 0.4, responseMimeType: "application/json", responseSchema: TRANSLATE_SCHEMA },
+      }),
+      signal: AbortSignal.timeout(20000),
+    }).catch(() => null);
+    if (!res?.ok) continue;
+    try {
+      const body: any = await res.json();
+      const t = JSON.parse((body?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? "").join(""));
+      if (!Array.isArray(t?.lines) || t.lines.length !== plan.scenes.length) continue;
+      const out = cleanPlan({ title: t.title, scenes: plan.scenes.map((s, i) => ({ shot: s.shot, caption: t.lines[i]?.caption, voice: t.lines[i]?.voice })), posts: t.posts }, plan.scenes.length, plan.by);
+      // A line the translator left empty keeps its English words.
+      out.scenes = out.scenes.map((s, i) => ({ ...s, caption: s.caption || plan.scenes[i].caption, voice: s.voice || plan.scenes[i].voice }));
+      return { ...out, title: out.title || plan.title };
+    } catch { continue; }
+  }
+  return { ...plan, untranslated: true };
 }

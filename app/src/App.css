@@ -1668,3 +1668,11 @@ video.player-bg { width: 100%; height: 100%; object-fit: contain; background: #0
 .password-wrap .text-input { width: 100%; padding-right: 44px; box-sizing: border-box; }
 .password-eye { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); width: 40px; height: 36px; display: flex; align-items: center; justify-content: center; background: none; border: 0; color: var(--text-muted); cursor: pointer; border-radius: 8px; }
 .password-eye:hover, .password-eye[aria-pressed="true"] { color: var(--text); }
+
+/* "Sign up" in the header, while this device's account isn't saved yet */
+.signup-pill { height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--accent, #19C29B); background: transparent; color: var(--accent, #19C29B); font: inherit; font-size: 12.5px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.signup-pill:hover { background: rgba(25, 194, 155, 0.12); }
+/* Reminder to save the account */
+.save-account-card { border: 1px solid var(--accent, #19C29B); border-radius: 14px; padding: 12px 14px; margin: 12px 0; background: rgba(25, 194, 155, 0.06); display: grid; gap: 8px; }
+.save-account-card b { font-size: 13.5px; }
+.save-account-card p { margin: 0; font-size: 12.5px; color: var(--text-muted); }

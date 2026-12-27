@@ -11,6 +11,7 @@ export function Header({
   showBack,
   subtitleOverride,
   onCreditsClick,
+  onSignUp,
 }: {
   screen: Screen;
   credits: string;
@@ -18,6 +19,7 @@ export function Header({
   showBack: boolean;
   subtitleOverride?: string;
   onCreditsClick?: () => void;
+  onSignUp?: () => void; // shown while this device's account has no email yet
 }) {
   const meta = SCREEN_META[screen];
   return (
@@ -36,7 +38,10 @@ export function Header({
             <div className="header-subtitle">{subtitleOverride ?? meta.subtitle}</div>
           </div>
         </div>
-        <CreditPill credits={credits} onClick={onCreditsClick} />
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {onSignUp && <button className="signup-pill" onClick={onSignUp}>Sign up</button>}
+          <CreditPill credits={credits} onClick={onCreditsClick} />
+        </div>
       </div>
     </header>
   );

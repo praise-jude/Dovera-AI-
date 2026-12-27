@@ -61,4 +61,5 @@ export interface ViewState {
   directorIdea: string;
   realPosts: import("./api").PlatformPosts | null;
   realResultJobId: string | null; // the job whose video the result screen shows (for re-filming a scene)
+  accountSaved: boolean | null; // false: this device's automatic account has no email yet (show "Sign up"); null: not known yet
 }

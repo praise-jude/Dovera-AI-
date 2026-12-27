@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import * as api from "../lib/api";
 import { Button } from "../components/ui";
 import { useStore } from "../lib/store";
+import { SaveAccountReminder } from "../components/SaveAccount";
 
 // Buy credits: packs paid once with Korapay (card, bank transfer or USSD). No subscription.
 const SUPPORT_EMAIL = "info@royalmancloud.com";
@@ -58,6 +59,7 @@ export function Billing() {
 
   return (
     <div className="screen billing-screen vup">
+      <SaveAccountReminder why="Credits you buy are kept on your account, which is only on this device right now." />
       <div className="card billing-status-card">
         <div className="billing-plan-meta">Your balance</div>
         <div className="billing-plan-name">{data ? `${data.credits.toLocaleString()} credits` : "…"}</div>

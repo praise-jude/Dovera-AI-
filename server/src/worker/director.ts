@@ -15,6 +15,7 @@ import { shareFile, unshareFiles } from "../lib/sharedMedia.js";
 import { SCENE_SECONDS, type PlatformPosts, type Scene } from "../lib/planner.js";
 import { generateViaFal, UserFacingError } from "./textToVideo.js";
 import { speak, type VoiceId } from "../lib/voice.js";
+import type { LangId } from "../lib/languages.js";
 
 // VIDORA Director: a shot list becomes one advert. Each scene is a real AI video clip from fal.ai, made one after the
 // other; the clips are joined with their captions, an optional end card (the business's website) and optional music,
@@ -37,6 +38,7 @@ export interface DirectorParams {
   endCard?: { text: string; sub?: string; brandImage?: string };
   musicAssetId?: string;
   voice?: VoiceId; // read each scene's line aloud (free Gemini voice)
+  language?: LangId; // the language of the captions and voice lines (English when missing)
   posts?: PlatformPosts;
   creditsPerScene: number;
   presenterAssetId?: string; // the photo that speaks in scenes marked presenter
@@ -239,7 +241,7 @@ export async function runDirectorJob(jobId: string): Promise<void> {
     const presentOne = async (i: number): Promise<Clip> => {
       const sc = p.scenes[i];
       const raw = join(workDir, `voice-${i}-raw.wav`), fit = join(workDir, `voice-${i}.wav`), full = join(workDir, `pres-${i}.wav`);
-      if (!existsSync(fit)) { await writeFile(raw, await speak(sc.voice, p.voice!)); await fitVoice(raw, fit); }
+      if (!existsSync(fit)) { await writeFile(raw, await speak(sc.voice, p.voice!, fetch, p.language ?? "en")); await fitVoice(raw, fit); }
       await padTo(fit, full, SCENE_SECONDS);
       const snd = await shareFile(full, "wav"); shared.push(snd.name);
       const url = await waitForFal(await createTalkingPhotoTask({ imageUrl: photoUrl!, audioUrl: snd.url, resolution: p.resolution === "480p" || !p.resolution ? "480p" : "720p" }));
@@ -374,7 +376,7 @@ export async function runDirectorJob(jobId: string): Promise<void> {
           const l = lines[k++];
           try {
             const raw = join(workDir, `vo-${l.i}-raw.wav`), fit = join(workDir, `vo-${l.i}.wav`);
-            await writeFile(raw, await speak(l.text, p.voice!));
+            await writeFile(raw, await speak(l.text, p.voice!, fetch, p.language ?? "en"));
             await fitVoice(raw, fit);
             made[l.i].voiceFile = fit;
           } catch (err) { voiceMissed++; console.error(`[director ${jobId}] voice line ${l.i + 1}:`, err); }

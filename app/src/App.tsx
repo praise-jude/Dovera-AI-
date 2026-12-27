@@ -53,7 +53,7 @@ const SCREEN_MAP: Record<Screen, FC> = {
 const CHROMELESS: Screen[] = ["generating"];
 
 function Shell() {
-  const { screen, credits, back, go, realResultUrl } = useStore();
+  const { screen, credits, back, go, realResultUrl, accountSaved } = useStore();
   const ScreenComponent = SCREEN_MAP[screen];
   const chromeless = CHROMELESS.includes(screen);
   const subtitleOverride = screen === "result" && realResultUrl ? "Your video · real render" : undefined;
@@ -73,6 +73,7 @@ function Shell() {
             showBack={screen !== "home"}
             subtitleOverride={subtitleOverride}
             onCreditsClick={() => go("billing")}
+            onSignUp={accountSaved === false && screen !== "account" ? () => go("account") : undefined}
           />
         )}
         <main className={`app-main ${chromeless ? "app-main-full" : ""}`}>

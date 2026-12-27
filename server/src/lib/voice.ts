@@ -1,4 +1,6 @@
-// VIDORA voice-over: each scene's line is read by a Gemini voice (free on the Gemini key) in Nigerian English.
+// VIDORA voice-over: each scene's line is read by a Gemini voice (free on the Gemini key) in Nigerian English, or in the
+// advert's language (Pidgin, Yoruba, Igbo, Hausa: see languages.ts).
+import { LANGUAGES, type LangId } from "./languages.js";
 // speak() gives back a WAV file's bytes, or throws — a missing voice never stops an advert being made.
 
 export const VOICES = {
@@ -22,19 +24,22 @@ export function pcmToWav(pcm: Buffer, rate = 24000, channels = 1): Buffer {
   return Buffer.concat([h, pcm]);
 }
 
-export async function speak(text: string, voice: VoiceId, fetchImpl: typeof fetch = fetch): Promise<Buffer> {
+export async function speak(text: string, voice: VoiceId, fetchImpl: typeof fetch = fetch, lang: LangId = "en"): Promise<Buffer> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("no Gemini key for voice-over");
   const v = VOICES[voice] ?? VOICES.deep;
   const line = text.trim().slice(0, 300);
   if (!line) throw new Error("empty line");
   let last = "";
-  for (const model of MODELS) {
+  // Igbo is only spoken by the full Flash voice model, so Flash-Lite is skipped for it.
+  const models = lang === "ig" ? MODELS.filter((m) => !m.includes("lite")) : MODELS;
+  const how = lang === "en" ? "" : ` Speak it in ${LANGUAGES[lang].speech}.`;
+  for (const model of models) {
     const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: "POST",
       headers: { "x-goog-api-key": key, "content-type": "application/json" },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: `Read this advert line as ${v.style}, a professional advert narrator, at a brisk, lively pace with no pauses at the start or end: ${line}` }] }],
+        contents: [{ parts: [{ text: `Read this advert line as ${v.style}, a professional advert narrator, at a brisk, lively pace with no pauses at the start or end.${how} The line: ${line}` }] }],
         generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: v.name } } } },
       }),
       signal: AbortSignal.timeout(30000),
