@@ -7,6 +7,7 @@ export interface Scene {
   shot: string; // what the video model films: subject, action, setting, camera, light, style
   caption: string; // the few words shown on screen
   voice: string; // a line a narrator could say
+  presenter?: boolean; // "you on camera": the presenter photo says the voice line instead of a filmed shot
 }
 export interface PlatformPosts {
   youtube: { title: string; description: string; tags: string[] };

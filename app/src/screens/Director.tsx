@@ -62,6 +62,27 @@ export function Director() {
       setVoiceErr(x instanceof api.ApiError ? x.message : "Couldn't get that voice. Please try again.");
     } finally { setHearing(null); }
   };
+  // "You on camera": the customer's photo speaks the scene's voice line.
+  const [photo, setPhoto] = useState<{ id: string; name: string } | null>(null);
+  const [photos, setPhotos] = useState<api.UploadedAsset[] | null>(null);
+  const [showPhotos, setShowPhotos] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [photoErr, setPhotoErr] = useState("");
+  const [consent, setConsent] = useState(false);
+  const openPhotos = () => {
+    setShowPhotos(!showPhotos);
+    if (!photos) api.listLibrary({ kind: "IMAGE" }).then((a) => setPhotos(a.filter((x) => !/thumbnail\.jpg$/i.test(x.filename)).slice(0, 12)), () => setPhotos([]));
+  };
+  const uploadPhoto = async (f: File | undefined) => {
+    if (!f) return;
+    if (!/^image\/(jpeg|png|webp)$/.test(f.type)) { setPhotoErr("Please choose a JPG, PNG or WebP photo."); return; }
+    setUploading(true); setPhotoErr("");
+    try {
+      const a = await api.uploadAsset(f, { category: "OTHER" });
+      setPhoto({ id: a.id, name: a.filename }); setPhotos([a, ...(photos ?? [])]); setShowPhotos(false);
+    } catch (x) { setPhotoErr(x instanceof api.ApiError ? x.message : "Couldn't upload that photo. Please try again."); }
+    finally { setUploading(false); }
+  };
   const [mine, setMine] = useState<api.UploadedAsset[] | null>(null);
   const openMusic = () => {
     setShowMusic(!showMusic);
@@ -83,14 +104,21 @@ export function Director() {
   };
 
   const perScene = res?.prices[quality] ?? 0;
-  const total = scenes.length * perScene;
+  const perPresenter = res?.presenterPrices?.[quality] ?? 0;
+  const canPresent = !!(voice && photo && res?.presenterPrices);
+  const isPresenter = (s: api.DirectorScene) => canPresent && !!s.presenter;
+  const total = scenes.reduce((sum, s) => sum + (isPresenter(s) ? perPresenter : perScene), 0);
+  const presenting = scenes.some(isPresenter);
+  const presenterProblem = !presenting ? "" : scenes.some((s) => isPresenter(s) && !s.voice?.trim()) ? "Write what you say in every scene marked “I say this”."
+    : !consent ? "Tick the box to confirm the photo is you, or someone who agreed." : "";
   const balance = res?.credits ?? Number(String(credits).replace(/\D/g, ""));
   const setScene = (i: number, patch: Partial<api.DirectorScene>) => setScenes(scenes.map((s, k) => (k === i ? { ...s, ...patch } : s)));
   const film = () => {
     if (!res) return;
     const end = endText.trim();
     startDirector({
-      idea, title: title.trim() || "My advert", scenes, ratio, resolution: quality, posts: res.plan.posts, ...(music ? { musicAssetId: music.id } : {}), ...(voice ? { voice } : {}),
+      idea, title: title.trim() || "My advert", scenes: scenes.map((s) => ({ ...s, presenter: isPresenter(s) || undefined })), ratio,
+      ...(presenting && photo ? { presenterAssetId: photo.id, presenterConsent: consent } : {}), resolution: quality, posts: res.plan.posts, ...(music ? { musicAssetId: music.id } : {}), ...(voice ? { voice } : {}),
       ...(end ? { endCard: { text: end, ...(endSub.trim() ? { sub: endSub.trim() } : {}), ...(/royalman/i.test(end) ? { brandImage: "home" } : {}) } } : {}),
     });
   };
@@ -141,6 +169,13 @@ export function Director() {
                     {voice && (
                       <input style={field} value={s.voice ?? ""} maxLength={160} placeholder="What the voice says (optional, about 10 words)"
                         onChange={(e) => setScene(i, { voice: e.target.value })} aria-label={`Voice-over of scene ${i + 1}`} />
+                    )}
+                    {canPresent && (
+                      <div className="answer-chips" style={{ marginLeft: 0 }}>
+                        <Chip selected={!!s.presenter} onClick={() => setScene(i, { presenter: !s.presenter })}>
+                          {s.presenter ? "✓ I say this on camera" : "🎤 I say this on camera"} · {perPresenter} credits
+                        </Chip>
+                      </div>
                     )}
                   </div>
                   {scenes.length > 1 && (
@@ -195,13 +230,50 @@ export function Director() {
               </div>
               {voice && <span className="plan-row-desc">Tap a voice to hear it. Change what it says under each scene.</span>}
               {voiceErr && <span className="plan-row-desc" style={{ color: "var(--warn, #F5B83D)" }}>{voiceErr}</span>}
+              {res.presenterPrices && (
+                <>
+                  <label className="plan-row-desc" style={{ marginTop: 6 }}>You on camera: your photo speaks the scene's line, lips moving ({perPresenter} credits a scene)</label>
+                  <div className="answer-chips" style={{ marginLeft: 0 }}>
+                    <Chip selected={!photo} onClick={() => setPhoto(null)}>No presenter</Chip>
+                    {photo && <Chip selected>{photo.name.slice(0, 28)}</Chip>}
+                    <Chip onClick={openPhotos}>{showPhotos ? "Hide photos" : "Choose my photo 📷"}</Chip>
+                  </div>
+                  {showPhotos && (
+                    <div style={{ display: "grid", gap: 8 }}>
+                      <label className="plan-row-desc">A clear, front-facing photo of one face, well lit, nothing covering the mouth.</label>
+                      <input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploading} onChange={(e) => uploadPhoto(e.target.files?.[0])} aria-label="Upload your photo" />
+                      {uploading && <span className="plan-row-desc">Uploading…</span>}
+                      {photos && photos.length > 0 && (
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                          {photos.map((a) => (
+                            <button key={a.id} onClick={() => { setPhoto({ id: a.id, name: a.filename }); setShowPhotos(false); }} aria-label={`Use ${a.filename}`}
+                              style={{ padding: 0, border: photo?.id === a.id ? "2px solid var(--accent, #7C5CFF)" : "1px solid var(--border, rgba(255,255,255,.1))", borderRadius: 10, background: "none", cursor: "pointer", overflow: "hidden", width: 64, height: 64 }}>
+                              <img src={api.getAssetFileUrl(a.id)} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {photoErr && <span className="plan-row-desc" style={{ color: "var(--danger, #FF6B5B)" }}>{photoErr}</span>}
+                  {photo && !voice && <span className="plan-row-desc" style={{ color: "var(--warn, #F5B83D)" }}>Choose a voice above: the photo speaks in that voice.</span>}
+                  {canPresent && <span className="plan-row-desc">Now tap “I say this on camera” under the scenes you want to present.</span>}
+                  {presenting && (
+                    <label className="plan-row-desc" style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+                      <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+                      This photo is me, or someone who agreed to speak in my advert.
+                    </label>
+                  )}
+                </>
+              )}
             </div>
             <div className="plan-card-footer" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
-              <span className="plan-row-desc"><b className="mono">{total}</b> credits for {scenes.length} scenes · you have <b className="mono">{balance}</b></span>
+              <span className="plan-row-desc"><b className="mono">{total}</b> credits for {scenes.length} scenes{presenting ? ` (${scenes.filter(isPresenter).length} with you on camera)` : ""} · you have <b className="mono">{balance}</b></span>
+              {presenterProblem && <span className="plan-row-desc" style={{ color: "var(--warn, #F5B83D)" }}>{presenterProblem}</span>}
               {scenes.some((s) => s.shot.trim().length < 10) && <span className="plan-row-desc" style={{ color: "var(--warn, #F5B83D)" }}>Describe every scene in a few words (at least 10 letters) before filming.</span>}
               {!res.ready ? <span className="plan-row-desc">Real AI filming is being switched on. You can plan now and film shortly.</span>
                 : total > balance ? <Button variant="secondary" full disabled>Not enough credits. Top up first</Button>
-                : <Button variant="primary" full disabled={scenes.some((s) => s.shot.trim().length < 10)} onClick={film}>Film it · {total} credits</Button>}
+                : <Button variant="primary" full disabled={scenes.some((s) => s.shot.trim().length < 10) || !!presenterProblem} onClick={film}>Film it · {total} credits</Button>}
             </div>
           </div>
         )}

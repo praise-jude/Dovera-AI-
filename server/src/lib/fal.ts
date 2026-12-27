@@ -129,6 +129,17 @@ export async function createImageToVideoTask(
   return { requestId: body.request_id, statusUrl: body.status_url, responseUrl: body.response_url };
 }
 
+// "You on camera": VEED Fabric 1.0 turns one photo and a voice file into the person speaking it, lips in time. The clip
+// is as long as the sound. fal charges $0.08 a second at 480p and $0.15 at 720p (it has no 1080p).
+const TALKING_PHOTO_MODEL = "veed/fabric-1.0";
+export async function createTalkingPhotoTask(opts: { imageUrl: string; audioUrl: string; resolution: "480p" | "720p" }): Promise<FalTaskHandle> {
+  const body = await falFetch<{ request_id: string; status_url: string; response_url: string }>(`${BASE_URL}/${TALKING_PHOTO_MODEL}`, {
+    method: "POST",
+    body: JSON.stringify({ image_url: opts.imageUrl, audio_url: opts.audioUrl, resolution: opts.resolution }),
+  });
+  return { requestId: body.request_id, statusUrl: body.status_url, responseUrl: body.response_url };
+}
+
 export type FalStatus = "IN_QUEUE" | "IN_PROGRESS" | "COMPLETED";
 
 export interface FalStatusResponse {

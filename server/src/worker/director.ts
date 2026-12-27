@@ -9,7 +9,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { db } from "../db.js";
 import { downloadToLocalFile, storagePathFor, uploadLocalFile } from "../lib/storage.js";
-import { FalError, type FalResolution } from "../lib/fal.js";
+import { createTalkingPhotoTask, FalError, getTaskResult, getTaskStatus, type FalResolution, type FalTaskHandle } from "../lib/fal.js";
+import { shareFile, unshareFiles } from "../lib/sharedMedia.js";
 import { SCENE_SECONDS, type PlatformPosts, type Scene } from "../lib/planner.js";
 import { generateViaFal, UserFacingError } from "./textToVideo.js";
 import { speak, type VoiceId } from "../lib/voice.js";
@@ -37,6 +38,8 @@ export interface DirectorParams {
   voice?: VoiceId; // read each scene's line aloud (free Gemini voice)
   posts?: PlatformPosts;
   creditsPerScene: number;
+  presenterAssetId?: string; // the photo that speaks in scenes marked presenter
+  creditsPerPresenterScene?: number;
 }
 
 const SIZE: Record<DirectorParams["ratio"], { w: number; h: number }> = { "9:16": { w: 720, h: 1280 }, "16:9": { w: 1280, h: 720 }, "1:1": { w: 1080, h: 1080 } };
@@ -115,27 +118,103 @@ async function fitVoice(input: string, output: string): Promise<number> {
   return Math.min(VOICE_SLOT, secs / speed);
 }
 
+// A presenter clip must last the whole scene, so its sound is padded to exactly the scene's length.
+function padTo(input: string, output: string, secs: number) {
+  return new Promise<void>((res, rej) => ffmpeg(input).audioFilters(`apad,atrim=duration=${secs}`)
+    .outputOptions(["-ac 1", "-ar 24000", "-c:a pcm_s16le", "-bitexact", "-map_metadata -1"]).output(output).on("end", () => res()).on("error", rej).run());
+}
+
+// The presenter photo, cut to the advert's shape (kept towards the top, where the face usually is).
+function preparePhoto(input: string, output: string, sz: { w: number; h: number }) {
+  return new Promise<void>((res, rej) => ffmpeg(input)
+    .outputOptions(["-vf", `scale=${sz.w}:${sz.h}:force_original_aspect_ratio=increase,crop=${sz.w}:${sz.h}:(iw-ow)/2:(ih-oh)/4,setsar=1`, "-frames:v 1", "-q:v 3"])
+    .output(output).on("end", () => res()).on("error", rej).run());
+}
+
+// Waits for a fal job (a talking photo takes a few minutes) and returns its video link.
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export const FAL_WAIT = { pollMs: 5000, maxMs: 10 * 60 * 1000 };
+async function waitForFal(task: FalTaskHandle): Promise<string> {
+  const started = Date.now();
+  while (Date.now() - started < FAL_WAIT.maxMs) {
+    await sleep(FAL_WAIT.pollMs);
+    const s = await getTaskStatus(task.statusUrl);
+    if (s.status === "COMPLETED") {
+      const r = await getTaskResult(task.responseUrl);
+      if (!r.video?.url) throw new Error("fal returned no video");
+      return r.video.url;
+    }
+    if (s.error) throw new Error(s.error);
+  }
+  throw new Error("talking photo took too long");
+}
+
+const isStopError = (err: unknown) => err instanceof FalError && (err.status === 401 || err.status === 403 || /balance|credit|payment/i.test(err.message));
+
 export async function runDirectorJob(jobId: string): Promise<void> {
   const job = await db.job.findUnique({ where: { id: jobId }, include: { project: true } });
   if (!job) return;
   const p = job.params as unknown as DirectorParams;
   const userId = job.project.userId;
   const workDir = await mkdtemp(join(tmpdir(), "vidora-dir-"));
-  const made: { file: string; caption: string; voice: string }[] = [];
+  type Clip = { file: string; caption: string; voice: string; voiceFile?: string; cost: number };
+  const made: Clip[] = [];
+  const shared: string[] = [];
   try {
+    const sz = SIZE[p.ratio] ?? SIZE["9:16"];
+    // "You on camera": the presenter photo is made ready once and given fal a short-lived link.
+    let photoUrl: string | null = null;
+    if (p.scenes.some((s) => s.presenter)) {
+      const a = p.presenterAssetId && p.voice ? await db.asset.findFirst({ where: { id: p.presenterAssetId, userId, kind: "IMAGE" } }) : null;
+      if (!a) throw new UserFacingError("The presenter photo couldn't be found. Your credits were given back — please choose the photo again.");
+      const src = join(workDir, "presenter-src"), jpg = join(workDir, "presenter.jpg");
+      await downloadToLocalFile(a.storagePath, src);
+      await preparePhoto(src, jpg, sz);
+      const s = await shareFile(jpg, "jpg"); shared.push(s.name); photoUrl = s.url;
+    }
+    const presentOne = async (i: number): Promise<Clip> => {
+      const sc = p.scenes[i];
+      const raw = join(workDir, `voice-${i}-raw.wav`), fit = join(workDir, `voice-${i}.wav`), full = join(workDir, `pres-${i}.wav`);
+      if (!existsSync(fit)) { await writeFile(raw, await speak(sc.voice, p.voice!)); await fitVoice(raw, fit); }
+      await padTo(fit, full, SCENE_SECONDS);
+      const snd = await shareFile(full, "wav"); shared.push(snd.name);
+      const url = await waitForFal(await createTalkingPhotoTask({ imageUrl: photoUrl!, audioUrl: snd.url, resolution: p.resolution === "480p" || !p.resolution ? "480p" : "720p" }));
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`talking photo download ${res.status}`);
+      const file = join(workDir, `scene-${i}.mp4`);
+      await writeFile(file, Buffer.from(await res.arrayBuffer()));
+      return { file, caption: sc.caption, voice: sc.voice, voiceFile: fit, cost: p.creditsPerPresenterScene ?? p.creditsPerScene };
+    };
+    let presenterFellBack = 0;
     // 1. One real clip per scene, 3 scenes filmed at the same time, kept in order. A scene that fails is tried once
     // more, then skipped (and not charged). A payment or key problem stops everything and gives all credits back.
-    const clips: ({ file: string; caption: string; voice: string } | null)[] = p.scenes.map(() => null);
+    const clips: (Clip | null)[] = p.scenes.map(() => null);
     let done = 0, next = 0, stop: unknown = null;
     const filmOne = async (i: number) => {
       const sc = p.scenes[i];
+      // A presenter scene is tried twice; if the photo can't be made to speak, the scene is filmed the normal way
+      // (at the normal price) and its line is read as voice-over.
+      if (sc.presenter && photoUrl && sc.voice.trim()) {
+        for (let attempt = 0; attempt < 2 && !clips[i] && !stop; attempt++) {
+          try { clips[i] = await presentOne(i); } catch (err) {
+            console.error(`[director ${jobId}] presenter scene ${i + 1} attempt ${attempt + 1}:`, err);
+            if (isStopError(err)) throw new UserFacingError("The video service can't take orders right now. Your credits were given back — please try again later.");
+          }
+        }
+        if (clips[i]) {
+          done++;
+          await setJob(jobId, { status: "GENERATING", progress: Math.round(5 + (done / p.scenes.length) * 80), statusMessage: `Filmed ${done} of ${p.scenes.length} scenes` }).catch(() => {});
+          return;
+        }
+        presenterFellBack++;
+      }
       let url: string | null = null;
       for (let attempt = 0; attempt < 2 && !url && !stop; attempt++) {
         try {
           url = (await generateViaFal(jobId, "text", { prompt: sc.shot, negativePrompt: "text, letters, watermark, logo, subtitles, blurry, distorted faces, extra fingers", ratio: p.ratio, duration: SCENE_SECONDS, resolution: p.resolution ?? "480p" })).videoUrl;
         } catch (err) {
           console.error(`[director ${jobId}] scene ${i + 1} attempt ${attempt + 1}:`, err);
-          if (err instanceof FalError && (err.status === 401 || err.status === 403 || /balance|credit|payment/i.test(err.message))) throw new UserFacingError("The video service can't take orders right now. Your credits were given back — please try again later.");
+          if (isStopError(err)) throw new UserFacingError("The video service can't take orders right now. Your credits were given back — please try again later.");
         }
       }
       if (url) {
@@ -143,7 +222,7 @@ export async function runDirectorJob(jobId: string): Promise<void> {
         if (res?.ok) {
           const file = join(workDir, `scene-${i}.mp4`);
           await writeFile(file, Buffer.from(await res.arrayBuffer()));
-          clips[i] = { file, caption: sc.caption, voice: sc.voice ?? "" };
+          clips[i] = { file, caption: sc.caption, voice: sc.voice ?? "", cost: p.creditsPerScene };
         }
       }
       done++;
@@ -162,7 +241,6 @@ export async function runDirectorJob(jobId: string): Promise<void> {
 
     // 2. Join them: captions, the end card, music.
     await setJob(jobId, { status: "EXPORTING", progress: 88, statusMessage: "Putting your advert together" });
-    const sz = SIZE[p.ratio] ?? SIZE["9:16"];
     const capFiles: CapFile[] = [];
     for (let i = 0; i < made.length; i++) {
       if (!made[i].caption) { capFiles.push(null); continue; }
@@ -186,15 +264,17 @@ export async function runDirectorJob(jobId: string): Promise<void> {
     // Voice-over: each line read by the chosen voice, two at a time. A line that can't be voiced is left out.
     const voiceFiles: { file: string; start: number }[] = [];
     let voiceMissed = 0;
+    // A presenter scene already has its voice, placed at the very start of the scene so it matches the lips.
+    made.forEach((m, i) => { if (m.voiceFile) voiceFiles.push({ file: m.voiceFile, start: i * SCENE_SECONDS }); });
     if (p.voice) {
       await setJob(jobId, { status: "EXPORTING", progress: 89, statusMessage: "Recording the voice-over" }).catch(() => {});
-      const lines = made.map((m, i) => ({ i, text: m.voice.trim() })).filter((l) => l.text);
+      const lines = made.map((m, i) => ({ i, text: m.voiceFile ? "" : m.voice.trim() })).filter((l) => l.text);
       let k = 0;
       await Promise.all(Array.from({ length: Math.min(2, lines.length) }, async () => {
         while (k < lines.length) {
           const l = lines[k++];
           try {
-            const raw = join(workDir, `voice-${l.i}-raw.wav`), fit = join(workDir, `voice-${l.i}.wav`);
+            const raw = join(workDir, `vo-${l.i}-raw.wav`), fit = join(workDir, `vo-${l.i}.wav`);
             await writeFile(raw, await speak(l.text, p.voice!));
             await fitVoice(raw, fit);
             voiceFiles.push({ file: fit, start: l.i * SCENE_SECONDS + 0.15 });
@@ -239,7 +319,7 @@ export async function runDirectorJob(jobId: string): Promise<void> {
       const { size: ts } = await uploadLocalFile(tp, thumb, "image/jpeg");
       thumbnailAssetId = (await db.asset.create({ data: { userId, projectId: job.projectId, kind: "IMAGE", filename: `${name} thumbnail.jpg`, storagePath: tp, mimeType: "image/jpeg", sizeBytes: ts } })).id;
     } catch (err) { console.error(`[director ${jobId}] thumbnail:`, err); }
-    const charged = made.length * p.creditsPerScene;
+    const charged = made.reduce((sum, m) => sum + m.cost, 0);
     const refund = job.creditsEstimated - charged;
     if (refund > 0) await db.user.update({ where: { id: userId }, data: { credits: { increment: refund } } });
     await setJob(jobId, {
@@ -247,6 +327,7 @@ export async function runDirectorJob(jobId: string): Promise<void> {
       statusMessage: [
         made.length < p.scenes.length ? `${p.scenes.length - made.length} scene(s) couldn't be filmed and weren't charged` : "",
         voiceMissed ? `${voiceMissed} voice line(s) couldn't be recorded` : "",
+        presenterFellBack ? `${presenterFellBack} presenter scene(s) were filmed as normal scenes and charged less` : "",
       ].filter(Boolean).join(" · ").replace(/^(.+)$/, "Done — $1") || "Done",
     });
   } catch (err) {
@@ -254,6 +335,7 @@ export async function runDirectorJob(jobId: string): Promise<void> {
     await db.user.update({ where: { id: userId }, data: { credits: { increment: job.creditsEstimated } } }).catch(() => {});
     await setJob(jobId, { status: "FAILED", creditsCharged: 0, error: err instanceof UserFacingError ? err.message : "VIDORA couldn't finish this advert. Your credits were given back — please try again." }).catch(() => {});
   } finally {
+    await unshareFiles(shared);
     await rm(workDir, { recursive: true, force: true }).catch(() => {});
   }
 }

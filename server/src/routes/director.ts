@@ -17,6 +17,9 @@ directorRouter.use(requireAuth);
 // Same rate as a single AI clip (5 credits a second at 480p; 720p ×2, 1080p ×3), so prices stay consistent.
 const CREDITS_PER_SECOND = 5;
 const creditsPerScene = (resolution: "480p" | "720p" | "1080p") => SCENE_SECONDS * CREDITS_PER_SECOND * falCreditMultiplierFor(resolution);
+// "You on camera" (a talking photo) costs fal $0.08 a second at 480p and $0.15 at 720p, its best; same rate of 1 credit a cent.
+const creditsPerPresenterScene = (resolution: "480p" | "720p" | "1080p") => SCENE_SECONDS * (resolution === "480p" ? 8 : 15);
+const presenterPrices = () => ({ "480p": creditsPerPresenterScene("480p"), "720p": creditsPerPresenterScene("720p"), "1080p": creditsPerPresenterScene("1080p") });
 
 const planSchema = z.object({
   idea: z.string().trim().min(5, "Describe your video in a sentence or two.").max(8000, "That's very long — please keep the idea under 8,000 characters."),
@@ -31,7 +34,7 @@ directorRouter.post("/plan", async (req: AuthedRequest, res) => {
   if (blockedIdea) { res.status(400).json({ error: blockedIdea }); return; }
   const plan = await planVideo(b.data.idea, b.data.seconds, { ratio: b.data.ratio });
   const user = await db.user.findUniqueOrThrow({ where: { id: req.userId! } });
-  res.json({ plan, ready: isFalConfigured(), credits: user.credits, prices: { "480p": creditsPerScene("480p"), "720p": creditsPerScene("720p"), "1080p": creditsPerScene("1080p") }, sceneSeconds: SCENE_SECONDS, maxScenes: MAX_SCENES });
+  res.json({ plan, ready: isFalConfigured(), credits: user.credits, prices: { "480p": creditsPerScene("480p"), "720p": creditsPerScene("720p"), "1080p": creditsPerScene("1080p") }, presenterPrices: presenterPrices(), sceneSeconds: SCENE_SECONDS, maxScenes: MAX_SCENES });
 });
 
 // The voices, and a short free sample of one, so the customer hears it before filming.
@@ -54,7 +57,7 @@ directorRouter.post("/voice-preview", async (req: AuthedRequest, res) => {
   }
 });
 
-const sceneSchema = z.object({ shot: z.string().trim().min(10).max(900), caption: z.string().trim().max(60).default(""), voice: z.string().trim().max(160).default("") });
+const sceneSchema = z.object({ shot: z.string().trim().min(10).max(900), caption: z.string().trim().max(60).default(""), voice: z.string().trim().max(160).default(""), presenter: z.boolean().optional() });
 const renderSchema = z.object({
   projectId: z.string().optional(),
   idea: z.string().trim().max(8000).default(""),
@@ -65,6 +68,8 @@ const renderSchema = z.object({
   endCard: z.object({ text: z.string().trim().min(1).max(60), sub: z.string().trim().max(80).optional(), brandImage: z.string().regex(/^[a-z-]{2,30}$/).optional() }).optional(),
   musicAssetId: z.string().optional(),
   voice: z.enum(VOICE_IDS as [VoiceId, ...VoiceId[]]).optional(),
+  presenterAssetId: z.string().optional(),
+  presenterConsent: z.boolean().optional(),
   posts: z.any().optional(),
 });
 
@@ -73,10 +78,20 @@ directorRouter.post("/render", async (req: AuthedRequest, res) => {
   if (!b.success) { res.status(400).json({ error: b.error.issues[0]?.message ?? "Check your scenes." }); return; }
   if (!isFalConfigured()) { res.status(503).json({ error: "Real AI video isn't switched on yet. Please try again shortly." }); return; }
   const d = b.data;
-  const blocked = blockedReason(...d.scenes.map((s) => s.shot), ...d.scenes.map((s) => s.caption), d.title);
+  const blocked = blockedReason(...d.scenes.map((s) => s.shot), ...d.scenes.map((s) => s.caption), ...d.scenes.map((s) => s.voice), d.title);
   if (blocked) { res.status(400).json({ error: blocked }); return; }
+  // "You on camera": a photo of the customer (or someone who said yes) speaks the scene's voice line.
+  const presenting = d.scenes.some((s) => s.presenter);
+  if (presenting) {
+    if (!d.voice) { res.status(400).json({ error: "Choose a voice for your presenter scenes." }); return; }
+    if (d.scenes.some((s) => s.presenter && !s.voice)) { res.status(400).json({ error: "Write what you say in every presenter scene." }); return; }
+    if (d.presenterConsent !== true) { res.status(400).json({ error: "Confirm the photo is you, or someone who agreed to be in your advert." }); return; }
+    const photo = d.presenterAssetId ? await db.asset.findFirst({ where: { id: d.presenterAssetId, userId: req.userId!, kind: "IMAGE" } }) : null;
+    if (!photo) { res.status(400).json({ error: "Choose the photo for your presenter scenes." }); return; }
+  }
   const perScene = creditsPerScene(d.resolution);
-  const estimate = d.scenes.length * perScene;
+  const perPresenter = creditsPerPresenterScene(d.resolution);
+  const estimate = d.scenes.reduce((sum, s) => sum + (s.presenter ? perPresenter : perScene), 0);
   let project = d.projectId ? await db.project.findFirst({ where: { id: d.projectId, userId: req.userId! } }) : null;
   if (d.projectId && !project) { res.status(404).json({ error: "Project not found." }); return; }
   // Credits are taken now (so two adverts at once can't spend the same credits) and given back for any scene that fails.
@@ -88,7 +103,8 @@ directorRouter.post("/render", async (req: AuthedRequest, res) => {
   }
   try {
     project ??= await db.project.create({ data: { userId: req.userId!, name: d.title } });
-    const params: DirectorParams = { director: true, idea: d.idea, title: d.title, scenes: d.scenes, ratio: d.ratio, resolution: d.resolution, endCard: d.endCard, musicAssetId: d.musicAssetId, voice: d.voice, posts: d.posts, creditsPerScene: perScene };
+    const params: DirectorParams = { director: true, idea: d.idea, title: d.title, scenes: d.scenes, ratio: d.ratio, resolution: d.resolution, endCard: d.endCard, musicAssetId: d.musicAssetId, voice: d.voice, posts: d.posts, creditsPerScene: perScene,
+      ...(presenting ? { presenterAssetId: d.presenterAssetId, creditsPerPresenterScene: perPresenter } : {}) };
     const job = await db.job.create({ data: { projectId: project.id, type: "TEXT_TO_VIDEO", provider: "fal", status: "QUEUED", statusMessage: "Waiting to start", params: params as object, creditsEstimated: estimate } });
     waitUntil(runDirectorJob(job.id));
     res.status(202).json({ job, projectId: project.id, creditsEstimated: estimate });

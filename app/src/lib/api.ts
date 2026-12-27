@@ -381,7 +381,7 @@ export function logout(): void {
 }
 
 // ---------- VIDORA Director: one idea → real AI scenes → one advert ----------
-export interface DirectorScene { shot: string; caption: string; voice: string }
+export interface DirectorScene { shot: string; caption: string; voice: string; presenter?: boolean }
 export interface PlatformPosts {
   youtube: { title: string; description: string; tags: string[] };
   tiktok: { caption: string; hashtags: string[] };
@@ -389,7 +389,7 @@ export interface PlatformPosts {
   facebook: { caption: string };
 }
 export interface DirectorPlan { title: string; scenes: DirectorScene[]; posts: PlatformPosts; by: "gemini" | "built-in" }
-export interface DirectorPlanResponse { plan: DirectorPlan; ready: boolean; credits: number; prices: Record<AiVideoResolution, number>; sceneSeconds: number; maxScenes: number }
+export interface DirectorPlanResponse { plan: DirectorPlan; ready: boolean; credits: number; prices: Record<AiVideoResolution, number>; presenterPrices?: Record<AiVideoResolution, number>; sceneSeconds: number; maxScenes: number }
 
 export async function planDirector(idea: string, seconds: number, ratio: TextToVideoRatio): Promise<DirectorPlanResponse> {
   return request("/director/plan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idea, seconds, ratio }) });
@@ -418,6 +418,8 @@ export interface DirectorRenderInput {
   posts?: PlatformPosts;
   musicAssetId?: string;
   voice?: VoiceId;
+  presenterAssetId?: string;
+  presenterConsent?: boolean;
 }
 
 // Voice-over: each scene's line read aloud in Nigerian English (free).

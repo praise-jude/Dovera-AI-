@@ -729,6 +729,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* In Director the labels and hints are full sentences: let them wrap instead of being cut off. */
+.director-screen .plan-row-desc { white-space: normal; overflow: visible; }
 .plan-row-edit {
   flex: none;
   font-size: 11px;
