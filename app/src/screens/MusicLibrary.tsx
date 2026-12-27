@@ -5,10 +5,12 @@ import { Button } from "../components/ui";
 import { IconPlay, IconClose, IconEdit, IconDelete } from "../components/icons";
 import { decodeWaveformFromUrl, type WaveformData } from "../lib/waveform";
 import { Waveform } from "../components/Waveform";
+import { StockMusic } from "../components/StockMusic";
 
-type Tab = "MUSIC" | "SFX" | "FAVORITES";
+type Tab = "STOCK" | "MUSIC" | "SFX" | "FAVORITES";
 
 const TAB_LABEL: Record<Tab, string> = {
+  STOCK: "VIDORA Music",
   MUSIC: "My Music",
   SFX: "My Sounds",
   FAVORITES: "Favorites",
@@ -27,7 +29,7 @@ function formatSize(bytes: number): string {
 }
 
 export function MusicLibrary() {
-  const [tab, setTab] = useState<Tab>("MUSIC");
+  const [tab, setTab] = useState<Tab>("STOCK");
   const [items, setItems] = useState<UploadedAsset[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -36,11 +38,13 @@ export function MusicLibrary() {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [added, setAdded] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const musicInputRef = useRef<HTMLInputElement>(null);
   const soundInputRef = useRef<HTMLInputElement>(null);
 
   const load = async () => {
+    if (tab === "STOCK") { setLoading(false); return; }
     setLoading(true);
     setError(null);
     try {
@@ -133,7 +137,7 @@ export function MusicLibrary() {
       <audio ref={audioRef} onEnded={() => setPlayingId(null)} hidden />
 
       <div className="real-badge" style={{ marginBottom: 10 }}>
-        <span className="real-badge-dot" /> Your uploads, stored on your account
+        <span className="real-badge-dot" /> Free VIDORA music, plus your own uploads
       </div>
 
       <input
@@ -158,6 +162,13 @@ export function MusicLibrary() {
         ))}
       </div>
 
+      {tab === "STOCK" ? (
+        <>
+          {added && <p className="disclaimer-note" style={{ margin: "0 2px 10px" }}>{added}</p>}
+          <StockMusic useLabel="Add to My Music" onUse={(_a, t) => setAdded(`"${t.title}" is in My Music. Pick it in Photo Slideshow or the Director.`)} />
+        </>
+      ) : (
+      <>
       <div className="library-upload-row">
         <Button variant="secondary" full onClick={() => musicInputRef.current?.click()}>
           + Upload Music
@@ -266,6 +277,8 @@ export function MusicLibrary() {
             </div>
           ))}
         </div>
+      )}
+      </>
       )}
     </div>
   );

@@ -151,7 +151,8 @@ export async function runDirectorJob(jobId: string): Promise<void> {
       const cmd = ffmpeg();
       for (const m of made) cmd.input(m.file);
       if (endImage) cmd.input(endImage).inputOptions(["-loop 1", `-t ${END_SECONDS}`]);
-      if (music) cmd.input(music);
+      // Music loops if it is shorter than the advert (it never shortens the video), then fades out at the end.
+      if (music) cmd.input(music).inputOptions(["-stream_loop -1"]);
       let graph = joinGraph(made.length, sz, capFiles, end);
       const maps = ["-map [out]"];
       if (music) {

@@ -8,6 +8,7 @@ import { jobsRouter } from "./routes/jobs.js";
 import { providersRouter } from "./routes/providers.js";
 import { directorRouter } from "./routes/director.js";
 import { billingRouter, korapayWebhookRouter } from "./routes/billing.js";
+import { musicRouter } from "./routes/music.js";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -36,6 +37,7 @@ api.use("/jobs", jobsRouter);
 api.use("/providers", providersRouter);
 api.use("/director", directorRouter);
 api.use("/billing", billingRouter);
+api.use("/music", musicRouter);
 
 api.use((req, res) => {
   res.status(404).json({ error: "Not found." });

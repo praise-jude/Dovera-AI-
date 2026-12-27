@@ -1,4 +1,8 @@
-const API_BASE = import.meta.env.VITE_API_BASE || "https://vidora-api.vercel.app";
+// Which VIDORA server to talk to: VITE_API_BASE when set at build time; the local server when running "npm run dev";
+// otherwise the live one (the Android app runs at https://localhost with no port, so it gets the live server too).
+const API_BASE: string =
+  import.meta.env.VITE_API_BASE ||
+  (typeof location !== "undefined" && location.hostname === "localhost" && location.port === "5173" ? "http://localhost:8080/api" : "https://vidora.royalmancloud.com/api");
 
 const TOKEN_KEY = "vidora_token";
 
@@ -391,6 +395,19 @@ export async function planDirector(idea: string, seconds: number, ratio: TextToV
   return request("/director/plan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idea, seconds, ratio }) });
 }
 
+// VIDORA's own music, free to use in any video.
+export interface StockTrack { id: string; title: string; mood: string; bpm: number; seconds: number; previewUrl: string }
+export async function listStockMusic(): Promise<StockTrack[]> {
+  return (await request<{ tracks: StockTrack[] }>("/music/stock")).tracks;
+}
+export function stockPreviewUrl(t: StockTrack): string {
+  return API_BASE + t.previewUrl;
+}
+// Copies a built-in track into the user's music library (once) and returns that library item.
+export async function useStockMusic(id: string): Promise<UploadedAsset> {
+  return (await request<{ asset: UploadedAsset }>(`/music/stock/${encodeURIComponent(id)}/use`, { method: "POST" })).asset;
+}
+
 export interface DirectorRenderInput {
   idea: string;
   title: string;
@@ -399,6 +416,7 @@ export interface DirectorRenderInput {
   resolution: AiVideoResolution;
   endCard?: { text: string; sub?: string; brandImage?: string };
   posts?: PlatformPosts;
+  musicAssetId?: string;
 }
 export async function renderDirector(input: DirectorRenderInput): Promise<{ job: JobRecord; projectId: string; creditsEstimated: number }> {
   return request("/director/render", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });

@@ -42,11 +42,11 @@ export function Header({
   );
 }
 
-const TABS: { id: "home" | "projects" | "templates" | "result"; label: string; icon: ComponentType<SVGProps<SVGSVGElement>> }[] = [
+const TABS: { id: "home" | "projects" | "billing" | "result"; label: string; icon: ComponentType<SVGProps<SVGSVGElement>> }[] = [
   { id: "home", label: "Create", icon: IconCreate },
   { id: "projects", label: "Projects", icon: IconProjects },
-  { id: "templates", label: "Templates", icon: IconTemplates },
-  { id: "result", label: "Studio", icon: IconStudio },
+  { id: "billing", label: "Credits", icon: IconTemplates },
+  { id: "result", label: "My video", icon: IconStudio },
 ];
 
 export function TabBar({ active, onSelect }: { active: Screen; onSelect: (s: Screen) => void }) {

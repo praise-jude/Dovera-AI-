@@ -34,7 +34,7 @@ void chmod(ffmpegPath.path, 0o755).catch(() => {});
 // Same URL the frontend falls back to (api.ts) — used to build a URL
 // fal.ai's/Runway's servers (which fetch the source image themselves, not
 // something we upload to them) can reach for image-to-video.
-const PUBLIC_API_BASE = process.env.PUBLIC_API_BASE || "https://vidora-api.vercel.app";
+const PUBLIC_API_BASE = process.env.PUBLIC_API_BASE || `${(process.env.PUBLIC_URL || "https://vidora.royalmancloud.com").replace(/\/$/, "")}/api`;
 
 // Provider-agnostic shape stored on the job — a plain "9:16"-style ratio and
 // a duration in seconds. Each provider's adapter below clamps/converts this

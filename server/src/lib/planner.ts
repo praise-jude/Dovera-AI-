@@ -22,7 +22,9 @@ export interface Plan {
 }
 
 export const SCENE_SECONDS = 5;
-export const scenesFor = (seconds: number) => Math.min(12, Math.max(1, Math.round(seconds / SCENE_SECONDS)));
+// Up to 2 minutes (24 scenes of 5 seconds). Longer videos are made by adding scenes in the Director.
+export const MAX_SCENES = 24;
+export const scenesFor = (seconds: number) => Math.min(MAX_SCENES, Math.max(1, Math.round(seconds / SCENE_SECONDS)));
 
 const SYSTEM = `You are VIDORA Director, a senior commercial director and social media marketer. You turn one idea into a short
 advert made of separate AI-generated video shots of 5 seconds each, for a Nigerian business.
@@ -113,7 +115,8 @@ export async function planVideo(idea: string, seconds: number, opts: { ratio: st
   if (!key) return builtInPlan(idea, count);
   const doFetch = opts.fetchImpl ?? fetch;
   // When one Gemini model is busy (503) the next one is tried, then the built-in plan.
-  const models = [...new Set([process.env.GEMINI_MODEL || "gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest"])];
+  // Each model gets 15 seconds: when Google is overloaded the main model can take ~50 s just to say "busy".
+  const models = [...new Set([process.env.GEMINI_MODEL || "gemini-flash-latest", "gemini-flash-lite-latest"])];
   let res: Response | null = null;
   for (const model of models) {
   res = await doFetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
@@ -124,6 +127,7 @@ export async function planVideo(idea: string, seconds: number, opts: { ratio: st
       contents: [{ role: "user", parts: [{ text: `IDEA: ${clip(idea, 2000)}\nSHOTS: exactly ${count} shots of 5 seconds (${count * 5} seconds in all).\nFORMAT: ${opts.ratio === "16:9" ? "landscape 16:9 (YouTube)" : opts.ratio === "1:1" ? "square 1:1" : "vertical 9:16 (TikTok, Reels, Shorts)"}.` }] }],
       generationConfig: { temperature: 0.8, responseMimeType: "application/json", responseSchema: SCHEMA },
     }),
+    signal: AbortSignal.timeout(count > 12 ? 30000 : 15000),
   }).catch(() => null);
   if (res?.ok) break;
   }

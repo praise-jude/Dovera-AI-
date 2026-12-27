@@ -2,11 +2,12 @@ import { useState } from "react";
 import { useStore } from "../lib/store";
 import { Button, Chip } from "../components/ui";
 import * as api from "../lib/api";
+import { StockMusic } from "../components/StockMusic";
 
 // VIDORA Director: type an idea → Director writes the scenes (free) → change anything → film it. Each scene becomes a
 // real AI video clip; the clips are joined with captions and an end card into one advert. The cost in credits is shown
 // before anything is charged, and scenes that can't be filmed are given back.
-const LENGTHS = [{ s: 10, label: "10 s" }, { s: 15, label: "15 s" }, { s: 30, label: "30 s" }, { s: 60, label: "60 s" }];
+const LENGTHS = [{ s: 10, label: "10 s" }, { s: 15, label: "15 s" }, { s: 30, label: "30 s" }, { s: 60, label: "1 min" }, { s: 90, label: "1.5 min" }, { s: 120, label: "2 min" }];
 const FORMATS: { r: api.TextToVideoRatio; label: string }[] = [
   { r: "9:16", label: "9:16 · TikTok, Reels, Shorts" },
   { r: "16:9", label: "16:9 · YouTube" },
@@ -32,6 +33,13 @@ export function Director() {
   const [title, setTitle] = useState("");
   const [endText, setEndText] = useState("");
   const [endSub, setEndSub] = useState("");
+  const [music, setMusic] = useState<{ id: string; title: string } | null>(null);
+  const [showMusic, setShowMusic] = useState(false);
+  const [mine, setMine] = useState<api.UploadedAsset[] | null>(null);
+  const openMusic = () => {
+    setShowMusic(!showMusic);
+    if (!mine) api.listLibrary({ kind: "AUDIO", category: "MUSIC" }).then((a) => setMine(a.filter((x) => !x.filename.endsWith("(VIDORA music).mp3"))), () => setMine([]));
+  };
 
   const plan = async () => {
     if (idea.trim().length < 5) { setErr("Describe your video in a sentence or two."); return; }
@@ -55,7 +63,7 @@ export function Director() {
     if (!res) return;
     const end = endText.trim();
     startDirector({
-      idea, title: title.trim() || "My advert", scenes, ratio, resolution: quality, posts: res.plan.posts,
+      idea, title: title.trim() || "My advert", scenes, ratio, resolution: quality, posts: res.plan.posts, ...(music ? { musicAssetId: music.id } : {}),
       ...(end ? { endCard: { text: end, ...(endSub.trim() ? { sub: endSub.trim() } : {}), ...(/royalman/i.test(end) ? { brandImage: "home" } : {}) } } : {}),
     });
   };
@@ -100,7 +108,7 @@ export function Director() {
                   <span className="mono plan-row-num">{String(i + 1).padStart(2, "0")}</span>
                   <div className="plan-row-body" style={{ display: "grid", gap: 6, flex: 1 }}>
                     <textarea style={{ ...field, minHeight: 70, fontSize: 12.5 }} value={s.shot} maxLength={900}
-                      onChange={(e) => setScene(i, { shot: e.target.value })} aria-label={`What scene ${i + 1} shows`} />
+                      onChange={(e) => setScene(i, { shot: e.target.value })} aria-label={`What scene ${i + 1} shows`} placeholder="What this scene shows, e.g. a smiling shop owner in Lagos taking an order on her phone" />
                     <input style={{ ...field, fontWeight: 600 }} value={s.caption} maxLength={60} placeholder="Words on screen (optional)"
                       onChange={(e) => setScene(i, { caption: e.target.value })} aria-label={`Caption of scene ${i + 1}`} />
                   </div>
@@ -110,6 +118,13 @@ export function Director() {
                 </div>
               ))}
             </div>
+            {scenes.length < res.maxScenes && (
+              <div style={{ padding: "8px 14px 0" }}>
+                <Button variant="dashed" full onClick={() => setScenes([...scenes, { shot: "", caption: "", voice: "" }])}>
+                  + Add a scene (5 more seconds · {perScene} credits)
+                </Button>
+              </div>
+            )}
             <div style={{ padding: "10px 14px", display: "grid", gap: 6 }}>
               <label className="plan-row-desc">End card: your website or call to action, shown for 3 seconds</label>
               <input style={field} value={endText} maxLength={60} placeholder="e.g. royalmancloud.com" onChange={(e) => setEndText(e.target.value)} aria-label="End card text" />
@@ -119,18 +134,38 @@ export function Director() {
               <div className="answer-chips" style={{ marginLeft: 0 }}>
                 {QUALITY.map((q) => <Chip key={q} selected={quality === q} onClick={() => setQuality(q)}>{q} · {res.prices[q]} credits a scene</Chip>)}
               </div>
+              <label className="plan-row-desc" style={{ marginTop: 6 }}>Music (free, no extra credits)</label>
+              <div className="answer-chips" style={{ marginLeft: 0 }}>
+                <Chip selected={!music} onClick={() => setMusic(null)}>No music</Chip>
+                {music && <Chip selected>{music.title.replace(" (VIDORA music).mp3", "")}</Chip>}
+                <Chip onClick={openMusic}>{showMusic ? "Hide music" : "Choose music ♪"}</Chip>
+              </div>
+              {showMusic && (
+                <div style={{ display: "grid", gap: 8 }}>
+                  <StockMusic selectedTitle={music?.title.replace(" (VIDORA music).mp3", "") ?? null} onUse={(a) => setMusic({ id: a.id, title: a.filename })} />
+                  {mine && mine.length > 0 && (
+                    <>
+                      <label className="plan-row-desc">Your own music</label>
+                      <div className="answer-chips" style={{ marginLeft: 0 }}>
+                        {mine.map((a) => <Chip key={a.id} selected={music?.id === a.id} onClick={() => setMusic({ id: a.id, title: a.filename })}>{a.filename}</Chip>)}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
             <div className="plan-card-footer" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
               <span className="plan-row-desc"><b className="mono">{total}</b> credits for {scenes.length} scenes · you have <b className="mono">{balance}</b></span>
+              {scenes.some((s) => s.shot.trim().length < 10) && <span className="plan-row-desc" style={{ color: "var(--warn, #F5B83D)" }}>Describe every scene in a few words (at least 10 letters) before filming.</span>}
               {!res.ready ? <span className="plan-row-desc">Real AI filming is being switched on. You can plan now and film shortly.</span>
                 : total > balance ? <Button variant="secondary" full disabled>Not enough credits. Top up first</Button>
-                : <Button variant="primary" full onClick={film}>Film it · {total} credits</Button>}
+                : <Button variant="primary" full disabled={scenes.some((s) => s.shot.trim().length < 10)} onClick={film}>Film it · {total} credits</Button>}
             </div>
           </div>
         )}
         {res && (
           <p className="disclaimer-note">
-            Nothing is charged until you press Film it. A scene that can't be filmed is given back. Filming takes about 2 to 4 minutes for a short advert and 8 to 10 minutes for 60 seconds.
+            Nothing is charged until you press Film it. A scene that can't be filmed is given back. Filming takes about 2 to 4 minutes for a short advert, 8 to 10 minutes for 1 minute and about 20 minutes for 2 minutes. You can close the app; it keeps going.
           </p>
         )}
       </div>

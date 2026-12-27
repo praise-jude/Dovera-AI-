@@ -1,0 +1,75 @@
+{
+  "note": "Original music made by scripts/make-music.mjs for VIDORA. Owned by Royalman Cloud; free for VIDORA users to use in their videos.",
+  "tracks": [
+    {
+      "id": "lagos-sunrise",
+      "title": "Lagos Sunrise",
+      "mood": "Afrobeats · warm and upbeat",
+      "bpm": 104,
+      "seconds": 125
+    },
+    {
+      "id": "highlife-breeze",
+      "title": "Highlife Breeze",
+      "mood": "Highlife · friendly and bright",
+      "bpm": 112,
+      "seconds": 125
+    },
+    {
+      "id": "bright-business",
+      "title": "Bright Business",
+      "mood": "Corporate · positive and confident",
+      "bpm": 120,
+      "seconds": 125
+    },
+    {
+      "id": "calm-morning",
+      "title": "Calm Morning",
+      "mood": "Calm piano · gentle and clean",
+      "bpm": 76,
+      "seconds": 123
+    },
+    {
+      "id": "tech-pulse",
+      "title": "Tech Pulse",
+      "mood": "Electronic · modern and driving",
+      "bpm": 124,
+      "seconds": 125
+    },
+    {
+      "id": "cinematic-rise",
+      "title": "Cinematic Rise",
+      "mood": "Cinematic · big and inspiring",
+      "bpm": 90,
+      "seconds": 126
+    },
+    {
+      "id": "lofi-afternoon",
+      "title": "Lo-fi Afternoon",
+      "mood": "Lo-fi · relaxed and cosy",
+      "bpm": 82,
+      "seconds": 126
+    },
+    {
+      "id": "happy-market",
+      "title": "Happy Market",
+      "mood": "Playful · fun and bouncy",
+      "bpm": 128,
+      "seconds": 125
+    },
+    {
+      "id": "luxury-night",
+      "title": "Luxury Night",
+      "mood": "Deep house · smooth and premium",
+      "bpm": 118,
+      "seconds": 125
+    },
+    {
+      "id": "inspire",
+      "title": "Inspire",
+      "mood": "Uplifting · hopeful and warm",
+      "bpm": 100,
+      "seconds": 125
+    }
+  ]
+}

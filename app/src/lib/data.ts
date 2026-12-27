@@ -16,9 +16,9 @@ export const ANSWER_CHIPS = [
 ];
 
 export const SUGGESTIONS = [
-  "Advertise my restaurant",
-  "Property walkthrough",
-  "Founder intro",
+  "Advert for my restaurant in Lagos",
+  "Promote my online store",
+  "Advert for royalmancloud.com web hosting",
 ];
 
 export const STUDIOS = [
@@ -100,7 +100,7 @@ export const VERSIONS = [
 ];
 
 export const SCREEN_META: Record<string, { title: string; subtitle: string }> = {
-  home: { title: "VIDORA AI", subtitle: "Director ready" },
+  home: { title: "VIDORA AI", subtitle: "AI adverts from one idea" },
   director: { title: "VIDORA Director", subtitle: "Building your plan" },
   storyboard: { title: "Storyboard", subtitle: "Aurora Skincare · draft" },
   scene: { title: "Scene 2 · Main Action", subtitle: "Hero product reveal" },
@@ -110,7 +110,7 @@ export const SCREEN_META: Record<string, { title: string; subtitle: string }> = 
   templates: { title: "Template Library", subtitle: "9 categories" },
   magic: { title: "Prompt Magic", subtitle: "Readiness 82 / 100" },
   generating: { title: "Generating", subtitle: "Runs in the background" },
-  result: { title: "Final cut", subtitle: "Aurora Skincare · v3" },
+  result: { title: "My video", subtitle: "Download and post" },
   formats: { title: "Social Auto-Format", subtitle: "One cut, five ratios" },
   voice: { title: "Voice Studio", subtitle: "Preview before you commit" },
   captions: { title: "Captions Studio", subtitle: "Auto transcript · editable" },

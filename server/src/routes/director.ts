@@ -4,7 +4,7 @@ import { waitUntil } from "@vercel/functions";
 import { db } from "../db.js";
 import { requireAuth, type AuthedRequest } from "../lib/auth.js";
 import { falCreditMultiplierFor, isFalConfigured } from "../lib/fal.js";
-import { planVideo, scenesFor, SCENE_SECONDS } from "../lib/planner.js";
+import { MAX_SCENES, planVideo, SCENE_SECONDS } from "../lib/planner.js";
 import { runDirectorJob, type DirectorParams } from "../worker/director.js";
 
 // VIDORA Director: paste an idea → a shot list (POST /director/plan, free) → edit it → a real advert made of AI
@@ -18,7 +18,7 @@ const creditsPerScene = (resolution: "480p" | "720p" | "1080p") => SCENE_SECONDS
 
 const planSchema = z.object({
   idea: z.string().trim().min(5, "Describe your video in a sentence or two.").max(2000),
-  seconds: z.number().int().min(5).max(60).default(10),
+  seconds: z.number().int().min(5).max(MAX_SCENES * SCENE_SECONDS).default(10),
   ratio: z.enum(["9:16", "16:9", "1:1"]).default("9:16"),
 });
 
@@ -27,7 +27,7 @@ directorRouter.post("/plan", async (req: AuthedRequest, res) => {
   if (!b.success) { res.status(400).json({ error: b.error.issues[0]?.message ?? "Describe your video." }); return; }
   const plan = await planVideo(b.data.idea, b.data.seconds, { ratio: b.data.ratio });
   const user = await db.user.findUniqueOrThrow({ where: { id: req.userId! } });
-  res.json({ plan, ready: isFalConfigured(), credits: user.credits, prices: { "480p": creditsPerScene("480p"), "720p": creditsPerScene("720p"), "1080p": creditsPerScene("1080p") }, sceneSeconds: SCENE_SECONDS, maxScenes: scenesFor(60) });
+  res.json({ plan, ready: isFalConfigured(), credits: user.credits, prices: { "480p": creditsPerScene("480p"), "720p": creditsPerScene("720p"), "1080p": creditsPerScene("1080p") }, sceneSeconds: SCENE_SECONDS, maxScenes: MAX_SCENES });
 });
 
 const sceneSchema = z.object({ shot: z.string().trim().min(10).max(900), caption: z.string().trim().max(60).default(""), voice: z.string().trim().max(160).default("") });
@@ -35,7 +35,7 @@ const renderSchema = z.object({
   projectId: z.string().optional(),
   idea: z.string().trim().max(2000).default(""),
   title: z.string().trim().min(1).max(100).default("My advert"),
-  scenes: z.array(sceneSchema).min(1).max(12),
+  scenes: z.array(sceneSchema).min(1).max(MAX_SCENES),
   ratio: z.enum(["9:16", "16:9", "1:1"]).default("9:16"),
   resolution: z.enum(["480p", "720p", "1080p"]).default("480p"),
   endCard: z.object({ text: z.string().trim().min(1).max(60), sub: z.string().trim().max(80).optional(), brandImage: z.string().regex(/^[a-z-]{2,30}$/).optional() }).optional(),

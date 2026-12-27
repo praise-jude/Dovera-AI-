@@ -3,18 +3,6 @@ import { useStore } from "../lib/store";
 import { Button, Chip, Placeholder } from "../components/ui";
 import { IconPlay } from "../components/icons";
 
-const FINISH = [
-  { id: "voice", title: "Voice Studio", meta: "Amara · EN-NG" },
-  { id: "captions", title: "Captions", meta: "Bold Social" },
-  { id: "formats", title: "Formats", meta: "5 aspect ratios" },
-  { id: "storyboard", title: "Storyboard", meta: "Edit one scene" },
-];
-
-const REMIX = [
-  "More Cinematic", "More Realistic", "More Energetic",
-  "Different Camera", "Different Weather", "Different Time of Day", "Different Style",
-];
-
 const EXPORT_FORMATS: { id: "9:16" | "16:9" | "1:1"; label: string }[] = [
   { id: "9:16", label: "9:16" },
   { id: "16:9", label: "16:9" },
@@ -55,7 +43,6 @@ function ReadyPosts({ posts }: { posts: import("../lib/api").PlatformPosts }) {
 export function Result() {
   const {
     go,
-    openSheet,
     realResultUrl,
     realProjectId,
     realJobType,
@@ -68,6 +55,20 @@ export function Result() {
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [seedCopied, setSeedCopied] = useState(false);
   const isAiVideo = realJobType === "TEXT_TO_VIDEO" || realJobType === "IMAGE_TO_VIDEO";
+
+  if (!realResultUrl) {
+    return (
+      <div className="screen result-screen vup">
+        <div className="result-header">
+          <div className="result-title">No video yet</div>
+          <div className="result-meta">Your finished video shows here, with a download button and ready posts for YouTube, TikTok, Instagram and Facebook.</div>
+        </div>
+        <Button variant="primary" full onClick={() => go("director")}>Make an advert →</Button>
+        <div style={{ height: 10 }} />
+        <Button variant="secondary" full onClick={() => go("projects")}>Open my projects</Button>
+      </div>
+    );
+  }
 
   return (
     <div className="screen result-screen vup">
@@ -182,31 +183,7 @@ export function Result() {
             </>
           )}
         </>
-      ) : (
-        <>
-          <div className="section-label">Finish</div>
-          <div className="finish-grid">
-            {FINISH.map((f) => (
-              <button key={f.id} className="finish-card" onClick={() => go(f.id as any)}>
-                <div className="finish-title">{f.title}</div>
-                <div className="finish-meta">{f.meta}</div>
-              </button>
-            ))}
-          </div>
-
-          <div className="section-label">Remix · keeps the original</div>
-          <div className="remix-chip-row">
-            {REMIX.map((r) => (
-              <Chip key={r} onClick={openSheet}>{r}</Chip>
-            ))}
-          </div>
-
-          <button className="continue-cta" onClick={openSheet}>Continue this video →</button>
-          <p className="disclaimer-note">
-            Extension continues motion and style where the provider supports it — continuity isn't guaranteed.
-          </p>
-        </>
-      )}
+      ) : null}
     </div>
   );
 }
