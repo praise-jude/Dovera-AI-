@@ -12,6 +12,19 @@ export function Account() {
   const [claimBusy, setClaimBusy] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
   const [claimed, setClaimed] = useState(false);
+  const [claimCode, setClaimCode] = useState("");
+  const [codeSentTo, setCodeSentTo] = useState<string | null>(null);
+  const [claimNote, setClaimNote] = useState<string | null>(null);
+
+  // Forgot password: email → code → new password.
+  const [showReset, setShowReset] = useState(false);
+  const [resetEmail, setResetEmail] = useState("");
+  const [resetCode, setResetCode] = useState("");
+  const [resetPassword, setResetPassword] = useState("");
+  const [resetSent, setResetSent] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetNote, setResetNote] = useState<string | null>(null);
+  const [resetError, setResetError] = useState<string | null>(null);
 
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
@@ -27,17 +40,26 @@ export function Account() {
       .catch(() => setError("Couldn't load your account."));
   }, []);
 
+  // Step 1 sends a code to the email; step 2 saves the email and password with that code.
   const doClaim = async () => {
     setClaimError(null);
     if (claimPassword.length < 8) {
       setClaimError("Password must be at least 8 characters.");
       return;
     }
+    const email = claimEmail.trim();
     setClaimBusy(true);
     try {
-      const updated = await api.setCredentials(claimEmail, claimPassword);
+      if (codeSentTo !== email.toLowerCase()) {
+        setClaimNote(await api.sendCode(email, "claim"));
+        setCodeSentTo(email.toLowerCase());
+        setClaimCode("");
+        return;
+      }
+      const updated = await api.setCredentials(email, claimPassword, claimCode.trim());
       setAccount(updated);
       setClaimed(true);
+      setClaimNote(null);
     } catch (err) {
       setClaimError(err instanceof api.ApiError ? err.message : "Couldn't save your account. Please try again.");
     } finally {
@@ -54,6 +76,25 @@ export function Account() {
     } catch (err) {
       setLoginBusy(false);
       setLoginError(err instanceof api.ApiError ? err.message : "Incorrect email or password.");
+    }
+  };
+
+  const doReset = async () => {
+    setResetError(null);
+    setResetBusy(true);
+    try {
+      if (!resetSent) {
+        setResetNote(await api.sendCode(resetEmail.trim(), "reset"));
+        setResetSent(true);
+      } else {
+        if (resetPassword.length < 8) { setResetError("Password must be at least 8 characters."); return; }
+        await api.resetPassword(resetEmail.trim(), resetCode.trim(), resetPassword);
+        window.location.reload();
+      }
+    } catch (err) {
+      setResetError(err instanceof api.ApiError ? err.message : "Couldn't do that. Please try again.");
+    } finally {
+      setResetBusy(false);
     }
   };
 
@@ -88,7 +129,7 @@ export function Account() {
                 type="email"
                 placeholder="you@example.com"
                 value={claimEmail}
-                onChange={(e) => setClaimEmail(e.target.value)}
+                onChange={(e) => { setClaimEmail(e.target.value); setClaimNote(null); }}
                 style={{ marginBottom: 12 }}
               />
               <div className="section-label" style={{ marginTop: 0 }}>Password</div>
@@ -100,10 +141,41 @@ export function Account() {
                 onChange={(e) => setClaimPassword(e.target.value)}
                 style={{ marginBottom: 14 }}
               />
+              {codeSentTo === claimEmail.trim().toLowerCase() && (
+                <>
+                  <div className="section-label" style={{ marginTop: 0 }}>Code from your email</div>
+                  <input
+                    className="text-input"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    placeholder="6-digit code"
+                    value={claimCode}
+                    onChange={(e) => setClaimCode(e.target.value.replace(/\D/g, ""))}
+                    style={{ marginBottom: 12, letterSpacing: 4 }}
+                    aria-label="Code from your email"
+                  />
+                </>
+              )}
+              {claimNote && <p className="disclaimer-note" style={{ margin: "0 2px 10px" }}>{claimNote}</p>}
               {claimError && <p className="disclaimer-note" style={{ color: "var(--danger)" }}>{claimError}</p>}
-              <Button variant="primary" full disabled={claimBusy || !claimEmail} onClick={doClaim}>
-                {claimBusy ? "Saving…" : "Save my account"}
-              </Button>
+              {codeSentTo === claimEmail.trim().toLowerCase() ? (
+                <>
+                  <Button variant="primary" full disabled={claimBusy || claimCode.length !== 6} onClick={doClaim}>
+                    {claimBusy ? "Saving…" : "Save my account"}
+                  </Button>
+                  <button className="link-btn" style={{ marginTop: 8 }} disabled={claimBusy} onClick={() => { setCodeSentTo(null); setClaimNote(null); }}>
+                    Didn't get it? Send a new code
+                  </button>
+                </>
+              ) : (
+                <Button variant="primary" full disabled={claimBusy || !claimEmail} onClick={doClaim}>
+                  {claimBusy ? "Sending…" : "Email me a code"}
+                </Button>
+              )}
+              <p className="disclaimer-note" style={{ margin: "8px 2px 0" }}>
+                We email you a 6-digit code to prove the email is yours. Your projects and credits stay on this account.
+              </p>
             </>
           ) : (
             <div className="card" style={{ marginBottom: 16 }}>
@@ -151,7 +223,64 @@ export function Account() {
               <p className="disclaimer-note" style={{ margin: "8px 2px 0" }}>
                 This replaces the account currently active on this device.
               </p>
+              <button className="link-btn" style={{ marginTop: 8 }} onClick={() => { setShowReset(!showReset); setResetEmail(resetEmail || loginEmail); }}>
+                Forgot password?
+              </button>
             </>
+          )}
+
+          {showLogin && showReset && (
+            <div className="card" style={{ marginTop: 12 }}>
+              <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 8 }}>Reset your password</div>
+              <input
+                className="text-input"
+                type="email"
+                placeholder="you@example.com"
+                value={resetEmail}
+                disabled={resetSent}
+                onChange={(e) => setResetEmail(e.target.value)}
+                style={{ marginBottom: 10 }}
+                aria-label="Your account email"
+              />
+              {resetSent && (
+                <>
+                  <input
+                    className="text-input"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    placeholder="6-digit code"
+                    value={resetCode}
+                    onChange={(e) => setResetCode(e.target.value.replace(/\D/g, ""))}
+                    style={{ marginBottom: 10, letterSpacing: 4 }}
+                    aria-label="Code from your email"
+                  />
+                  <input
+                    className="text-input"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="New password (at least 8 characters)"
+                    value={resetPassword}
+                    onChange={(e) => setResetPassword(e.target.value)}
+                    style={{ marginBottom: 12 }}
+                    aria-label="New password"
+                  />
+                </>
+              )}
+              {resetNote && <p className="disclaimer-note" style={{ margin: "0 2px 10px" }}>{resetNote}</p>}
+              {resetError && <p className="disclaimer-note" style={{ color: "var(--danger)" }}>{resetError}</p>}
+              <Button variant="primary" full disabled={resetBusy || !resetEmail || (resetSent && (resetCode.length !== 6 || !resetPassword))} onClick={doReset}>
+                {resetBusy ? "Please wait…" : resetSent ? "Set new password and log in" : "Email me a code"}
+              </Button>
+              {resetSent && (
+                <button className="link-btn" style={{ marginTop: 8 }} disabled={resetBusy} onClick={() => { setResetSent(false); setResetNote(null); setResetCode(""); }}>
+                  Use a different email or send a new code
+                </button>
+              )}
+              <p className="disclaimer-note" style={{ margin: "8px 2px 0" }}>
+                Setting a new password signs you out on your other devices.
+              </p>
+            </div>
           )}
         </>
       )}

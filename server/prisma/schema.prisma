@@ -89,6 +89,9 @@ model User {
   subscriptionEmailToken String?
   planRenewsAt         DateTime?
 
+  emailVerified     Boolean   @default(false) // proved with an email code
+  passwordChangedAt DateTime? // sessions from before this are signed out
+
   projects Project[]
   assets   Asset[]
   payments Payment[]
@@ -182,4 +185,19 @@ model ProviderConfig {
   notes      String?
 
   @@unique([capability, name])
+}
+
+// Six-digit codes sent by email: "reset" (forgot password) and "claim" (prove an email before it's saved to an account).
+// Only a hash of the code is kept; a code works for 15 minutes and 5 tries.
+model EmailCode {
+  id        String   @id @default(cuid())
+  email     String
+  purpose   String
+  userId    String?
+  codeHash  String
+  attempts  Int      @default(0)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([email, purpose])
 }

@@ -350,12 +350,29 @@ export async function getAccount(): Promise<Account> {
 // Turns this device's auto-created account into one with a real email and
 // password the user chose — the same account, now reachable by logging in
 // on another device instead of only ever having an implicit local one.
-export async function setCredentials(email: string, password: string): Promise<Account> {
-  return request("/auth/credentials", {
+// A new email needs the code VIDORA emailed to it (sendCode "claim"). The server answers with a fresh session token:
+// saving a password signs out every other device.
+export async function setCredentials(email: string, password: string, code?: string): Promise<Account> {
+  const r = await request<Account & { token?: string }>("/auth/credentials", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email, password, ...(code ? { code } : {}) }),
   });
+  if (r.token) { setToken(r.token); resetAuthCache(); }
+  return r;
+}
+
+// Emails a six-digit code: "claim" to save this email to the account, "reset" for a forgotten password.
+export async function sendCode(email: string, purpose: "claim" | "reset"): Promise<string> {
+  const r = await request<{ message: string }>("/auth/code", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, purpose }) });
+  return r.message;
+}
+
+// Forgot password: the emailed code and a new password sign this device in.
+export async function resetPassword(email: string, code: string, password: string): Promise<void> {
+  const { token } = await request<{ token: string }>("/auth/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, code, password }) });
+  setToken(token);
+  resetAuthCache();
 }
 
 export async function login(email: string, password: string): Promise<void> {
