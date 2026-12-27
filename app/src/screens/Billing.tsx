@@ -3,6 +3,7 @@ import * as api from "../lib/api";
 import { Button } from "../components/ui";
 import { useStore } from "../lib/store";
 import { SaveAccountReminder } from "../components/SaveAccount";
+import { InviteFriends } from "../components/InviteFriends";
 
 // Buy credits: packs paid once with Korapay (card, bank transfer or USSD). No subscription.
 const SUPPORT_EMAIL = "info@royalmancloud.com";
@@ -36,7 +37,10 @@ export function Billing() {
     setNote("Checking your payment…");
     const check = async (tries: number): Promise<void> => {
       const r = await api.verifyPayment(reference);
-      if (r.status === "success") { setNote(`Payment received. ${r.creditsAdded.toLocaleString()} credits were added.`); setCredits(r.credits); return; }
+      if (r.status === "success") {
+        setNote(`Payment received. ${r.creditsAdded.toLocaleString()} credits were added${r.inviteBonus ? `, including ${r.inviteBonus.toLocaleString()} extra because a friend invited you` : ""}.`);
+        setCredits(r.credits); return;
+      }
       if (r.status === "pending" && tries > 0) { await new Promise((res) => setTimeout(res, 4000)); return check(tries - 1); }
       setNote(r.status === "pending"
         ? "Your payment is still being confirmed. Your credits will appear in a few minutes; you can keep using VIDORA."
@@ -93,6 +97,8 @@ export function Billing() {
       )}
 
       {error && <p className="disclaimer-note" style={{ color: "var(--danger)", marginTop: 12 }}>{error}</p>}
+
+      {!owner && data && <InviteFriends />}
 
       <div className="section-label">Need help?</div>
       <div style={{ display: "grid", gap: 8 }}>

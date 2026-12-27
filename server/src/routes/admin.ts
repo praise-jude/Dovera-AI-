@@ -95,14 +95,17 @@ adminRouter.get("/users", async (req, res) => {
 });
 
 adminRouter.get("/users/:id", async (req, res) => {
-  const u = await db.user.findUnique({ where: { id: String(req.params.id) }, select: { id: true, email: true, credits: true, createdAt: true, emailVerified: true, plan: true } });
+  const u = await db.user.findUnique({ where: { id: String(req.params.id) }, select: { id: true, email: true, credits: true, createdAt: true, emailVerified: true, plan: true, referredById: true, referralEarned: true, referralRewardedAt: true } });
   if (!u) { res.status(404).json({ error: "User not found." }); return; }
-  const [jobs, payments] = await Promise.all([
+  const [jobs, payments, invited, inviter] = await Promise.all([
     db.job.findMany({ where: { project: { userId: u.id } }, orderBy: { createdAt: "desc" }, take: 20, select: { id: true, type: true, status: true, createdAt: true, creditsCharged: true, creditsEstimated: true, error: true, statusMessage: true, resultAssetId: true, project: { select: { name: true } } } }),
     db.payment.findMany({ where: { userId: u.id }, orderBy: { createdAt: "desc" }, take: 20 }),
+    db.user.count({ where: { referredById: u.id } }),
+    u.referredById ? db.user.findUnique({ where: { id: u.referredById }, select: { id: true, email: true } }) : null,
   ]);
   res.json({
     user: { ...u, saved: !u.email.endsWith(DEVICE), owner: isOwner(u.email) },
+    referral: { invited, earned: u.referralEarned, invitedBy: inviter ? { id: inviter.id, email: inviter.email } : null, rewarded: !!u.referralRewardedAt },
     jobs: jobs.map((j) => ({ id: j.id, type: j.type, status: j.status, at: j.createdAt, credits: j.status === "COMPLETED" ? j.creditsCharged : j.creditsEstimated, title: j.project.name, note: j.error ?? j.statusMessage, resultAssetId: j.resultAssetId })),
     payments: payments.map((p) => ({ reference: p.reference, naira: naira(p.amountKobo), status: p.status, at: p.createdAt })),
   });

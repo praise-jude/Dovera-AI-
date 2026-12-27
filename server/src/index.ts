@@ -12,6 +12,7 @@ import { musicRouter } from "./routes/music.js";
 import { sharedMediaRouter } from "./lib/sharedMedia.js";
 import { brandRouter } from "./routes/brand.js";
 import { adminRouter } from "./routes/admin.js";
+import { referralRouter } from "./routes/referral.js";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -44,6 +45,7 @@ api.use("/music", musicRouter);
 api.use("/media", sharedMediaRouter);
 api.use("/brand", brandRouter);
 api.use("/admin", adminRouter);
+api.use("/referral", referralRouter);
 
 api.use((req, res) => {
   res.status(404).json({ error: "Not found." });

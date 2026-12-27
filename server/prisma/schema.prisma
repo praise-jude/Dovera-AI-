@@ -92,9 +92,18 @@ model User {
   emailVerified     Boolean   @default(false) // proved with an email code
   passwordChangedAt DateTime? // sessions from before this are signed out
 
+  // Invite a friend: referralCode is this person's link code (made the first time they open Invite friends).
+  // referredById is who invited them; referralRewardedAt is set once, when their first payment gives both sides credits.
+  referralCode       String?   @unique
+  referredById       String?
+  referralRewardedAt DateTime?
+  referralEarned     Int       @default(0) // credits earned from friends who bought
+
   projects Project[]
   assets   Asset[]
   payments Payment[]
+
+  @@index([referredById])
 }
 
 model Payment {

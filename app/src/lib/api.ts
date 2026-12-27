@@ -50,6 +50,21 @@ async function request<T>(path: string, opts: RequestInit = {}): Promise<T> {
 // account and its own projects.
 let authPromise: Promise<void> | null = null;
 
+// Invite links (…/?ref=CODE): the code is kept on this device until the account has used it.
+const REF_KEY = "vidora-ref";
+export function rememberInviteFromLink(): void {
+  try {
+    const url = new URL(window.location.href);
+    const code = (url.searchParams.get("ref") ?? "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
+    if (!code) return;
+    localStorage.setItem(REF_KEY, code);
+    url.searchParams.delete("ref");
+    window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+  } catch { /* no storage: the code just isn't used */ }
+}
+const pendingInvite = () => { try { return localStorage.getItem(REF_KEY) || undefined; } catch { return undefined; } };
+const clearInvite = () => { try { localStorage.removeItem(REF_KEY); } catch { /* ignore */ } };
+
 // Called after login()/logout() so the next ensureAuth() re-checks against
 // whatever token now actually lives in localStorage, instead of reusing a
 // stale resolved promise from a previous account.
@@ -64,6 +79,9 @@ export function ensureAuth(): Promise<void> {
     if (existing) {
       try {
         await request("/auth/me");
+        // Opened a friend's link on a device that already has an account: add the code (the server checks it's allowed).
+        const ref = pendingInvite();
+        if (ref) { clearInvite(); await joinInvite(ref).catch(() => {}); }
         return;
       } catch {
         // token invalid/expired — fall through to create a new account
@@ -74,8 +92,9 @@ export function ensureAuth(): Promise<void> {
     const { token } = await request<{ token: string }>("/auth/register", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password, ref: pendingInvite() }),
     });
+    clearInvite();
     setToken(token);
   })();
   return authPromise;
@@ -330,7 +349,7 @@ export async function getPacks(): Promise<{ packs: CreditPack[]; credits: number
 export async function buyCredits(packId: string): Promise<{ checkoutUrl: string; reference: string }> {
   return request("/billing/buy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ packId }) });
 }
-export async function verifyPayment(reference: string): Promise<{ status: string; creditsAdded: number; credits: number }> {
+export async function verifyPayment(reference: string): Promise<{ status: string; creditsAdded: number; inviteBonus?: number; credits: number }> {
   return request(`/billing/verify/${encodeURIComponent(reference)}`);
 }
 
@@ -514,7 +533,15 @@ export interface AdminJob { id: string; type: string; status?: string; at: strin
 export const adminOverview = () => request<AdminOverview>("/admin/overview");
 export const adminPayments = () => request<{ payments: AdminPayment[] }>("/admin/payments").then((r) => r.payments);
 export const adminUsers = (q: string, saved: boolean) => request<{ users: AdminUser[] }>(`/admin/users?q=${encodeURIComponent(q)}${saved ? "&saved=1" : ""}`).then((r) => r.users);
-export const adminUser = (id: string) => request<{ user: AdminUser & { createdAt: string; plan: string }; jobs: AdminJob[]; payments: AdminPayment[] }>(`/admin/users/${encodeURIComponent(id)}`);
+export interface AdminReferral { invited: number; earned: number; invitedBy: { id: string; email: string } | null; rewarded: boolean }
+export const adminUser = (id: string) => request<{ user: AdminUser & { createdAt: string; plan: string }; referral?: AdminReferral; jobs: AdminJob[]; payments: AdminPayment[] }>(`/admin/users/${encodeURIComponent(id)}`);
 export const adminCredits = (id: string, change: number, reason: string) =>
   request<{ credits: number }>(`/admin/users/${encodeURIComponent(id)}/credits`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ change, reason }) });
 export const adminFailed = () => request<{ jobs: AdminJob[] }>("/admin/failed").then((r) => r.jobs);
+
+// Invite a friend.
+export interface ReferralInfo { code: string; percent: number; friendPercent: number; joined: number; bought: number; earned: number; invited: boolean; invitedRewarded: boolean }
+export const getReferral = () => request<ReferralInfo>("/referral");
+export const joinInvite = (code: string) =>
+  request<ReferralInfo & { ok: true }>("/referral/join", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
+export const inviteLink = (code: string) => `https://vidora.royalmancloud.com/?ref=${code}`;

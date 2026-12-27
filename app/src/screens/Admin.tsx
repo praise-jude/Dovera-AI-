@@ -113,7 +113,7 @@ function Users() {
   const [list, setList] = useState<api.AdminUser[] | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   useEffect(() => { const t = setTimeout(() => api.adminUsers(q, saved).then(setList, () => setList([])), 300); return () => clearTimeout(t); }, [q, saved]);
-  if (open) return <UserDetail id={open} onBack={() => setOpen(null)} />;
+  if (open) return <UserDetail key={open} id={open} onBack={() => setOpen(null)} onOpen={setOpen} />;
   return (
     <>
       <input style={field} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by email" aria-label="Search users by email" />
@@ -140,7 +140,7 @@ function Users() {
   );
 }
 
-function UserDetail({ id, onBack }: { id: string; onBack: () => void }) {
+function UserDetail({ id, onBack, onOpen }: { id: string; onBack: () => void; onOpen: (id: string) => void }) {
   const [d, setD] = useState<Awaited<ReturnType<typeof api.adminUser>> | null>(null);
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
@@ -166,6 +166,13 @@ function UserDetail({ id, onBack }: { id: string; onBack: () => void }) {
       <div className="card" style={{ margin: 0 }}>
         <div style={{ fontWeight: 700, wordBreak: "break-all" }}>{u.saved ? u.email : "Phone-only account (no email yet)"}</div>
         <div className="plan-row-desc" style={{ whiteSpace: "normal" }}>{u.credits.toLocaleString()} credits · joined {when(u.createdAt)} · {u.verified ? "email verified" : "email not verified"}{u.owner ? " · owner" : ""}</div>
+        {d.referral && (d.referral.invited > 0 || d.referral.invitedBy) && (
+          <div className="plan-row-desc" style={{ whiteSpace: "normal" }}>
+            {d.referral.invited > 0 && `Invited ${d.referral.invited} friend(s) · earned ${d.referral.earned.toLocaleString()} credits`}
+            {d.referral.invited > 0 && d.referral.invitedBy && " · "}
+            {d.referral.invitedBy && <>Invited by <button className="link-btn" style={{ padding: 0 }} onClick={() => onOpen(d.referral!.invitedBy!.id)}>{d.referral.invitedBy.email.endsWith("@vidora.local") ? "a phone-only account" : d.referral.invitedBy.email}</button>{d.referral.rewarded ? " (reward given)" : " (no purchase yet)"}</>}
+          </div>
+        )}
       </div>
       <div className="section-label" style={{ margin: 0 }}>Give or take back credits</div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: 8 }}>

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { db } from "../db.js";
 import { requireAuth, type AuthedRequest } from "../lib/auth.js";
 import { initializeCharge, isKorapayConfigured, verifyCharge, verifyWebhook } from "../lib/korapay.js";
+import { rewardReferral } from "../lib/referrals.js";
 
 // Credits are bought in packs with Korapay (the royalmancloud.com merchant account). No subscriptions.
 // One credit pays for 0.2 s of 480p AI video (a 5-second scene is 25 credits at 480p, 50 at 720p, 75 at 1080p);
@@ -51,11 +52,17 @@ export async function settlePayment(reference: string): Promise<{ status: string
   const credits = stored.credits;
   const given = await db.$transaction(async (tx) => {
     const r = await tx.payment.updateMany({ where: { reference, status: { not: "success" } }, data: { status: "success", raw: { ...stored, verified: v.raw } } });
-    if (r.count !== 1) return false;
+    if (r.count !== 1) return null;
     await tx.user.update({ where: { id: pay.userId }, data: { credits: { increment: credits } } });
-    return true;
+    // A friend's first payment: extra credits for them and for whoever invited them (once).
+    const ref = await rewardReferral(tx, pay.userId, credits);
+    if (ref.friendBonus || ref.inviterBonus) {
+      await tx.payment.update({ where: { reference }, data: { raw: { ...stored, verified: v.raw, referral: { friendBonus: ref.friendBonus, inviterBonus: ref.inviterBonus, inviterId: ref.inviterId } } } });
+    }
+    return ref;
   });
-  return given ? { status: "success", credits } : { status: "success" };
+  if (given?.inviterBonus) console.log(`[referral] ${pay.userId}'s first payment gave ${given.inviterBonus} credits to ${given.inviterId} and ${given.friendBonus} to the friend`);
+  return given ? { status: "success", credits: credits + given.friendBonus } : { status: "success" };
 }
 
 // Korapay calls this when a charge changes. Signature first; then the charge is checked with Korapay directly.
@@ -121,8 +128,10 @@ billingRouter.get("/verify/:reference", async (req: AuthedRequest, res) => {
   if (!pay) { res.status(404).json({ error: "Payment not found." }); return; }
   try {
     const r = await settlePayment(reference);
-    const user = await db.user.findUniqueOrThrow({ where: { id: req.userId! } });
-    res.json({ status: r.status, creditsAdded: (pay.raw as { credits?: number } | null)?.credits ?? 0, credits: user.credits });
+    const [user, now] = await Promise.all([db.user.findUniqueOrThrow({ where: { id: req.userId! } }), db.payment.findUnique({ where: { reference } })]);
+    const raw = (now?.raw ?? pay.raw ?? {}) as { credits?: number; referral?: { friendBonus?: number } };
+    const bonus = raw.referral?.friendBonus ?? 0;
+    res.json({ status: r.status, creditsAdded: (raw.credits ?? 0) + bonus, inviteBonus: bonus, credits: user.credits });
   } catch (err) {
     console.error("[billing] verify:", err);
     res.status(502).json({ error: "Couldn't check the payment right now. Please try again in a minute." });

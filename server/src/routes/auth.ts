@@ -4,6 +4,7 @@ import { z } from "zod";
 import { db } from "../db.js";
 import { signToken, requireAuth, sessionsChanged, type AuthedRequest } from "../lib/auth.js";
 import { checkCode, counter, issueCode } from "../lib/emailCodes.js";
+import { joinWithCode } from "../lib/referrals.js";
 
 export const authRouter = Router();
 
@@ -20,6 +21,7 @@ const credentialsSchema = z.object({
   email: z.string().email(),
   password: z.string().min(8, "Password must be at least 8 characters."),
   name: z.string().min(1).max(80).optional(),
+  ref: z.string().max(20).optional(), // invite code from a friend's link
 });
 
 authRouter.post("/register", async (req, res) => {
@@ -49,6 +51,7 @@ authRouter.post("/register", async (req, res) => {
     data: { email, passwordHash, name, credits: Math.max(0, Number(process.env.SIGNUP_CREDITS ?? 0) || 0) },
   });
   user = await topUpOwner(user);
+  if (parsed.data.ref) await joinWithCode(user.id, parsed.data.ref).catch((err) => console.error("[referral] join:", err));
 
   res.status(201).json({
     token: signToken(user.id),
