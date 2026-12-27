@@ -2,7 +2,7 @@ import ffmpegPath from "@ffmpeg-installer/ffmpeg";
 import ffmpeg from "fluent-ffmpeg";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,6 +12,7 @@ import { downloadToLocalFile, storagePathFor, uploadLocalFile } from "../lib/sto
 import { FalError, type FalResolution } from "../lib/fal.js";
 import { SCENE_SECONDS, type PlatformPosts, type Scene } from "../lib/planner.js";
 import { generateViaFal, UserFacingError } from "./textToVideo.js";
+import { speak, type VoiceId } from "../lib/voice.js";
 
 // VIDORA Director: a shot list becomes one advert. Each scene is a real AI video clip from fal.ai, made one after the
 // other; the clips are joined with their captions, an optional end card (the business's website) and optional music,
@@ -33,6 +34,7 @@ export interface DirectorParams {
   resolution?: FalResolution;
   endCard?: { text: string; sub?: string; brandImage?: string };
   musicAssetId?: string;
+  voice?: VoiceId; // read each scene's line aloud (free Gemini voice)
   posts?: PlatformPosts;
   creditsPerScene: number;
 }
@@ -77,17 +79,53 @@ export function joinGraph(n: number, sz: { w: number; h: number }, captions: Cap
   return parts.join(";");
 }
 
+// The sound: music (looped, faded out, quieter under a voice) and each scene's voice line placed at its scene's start.
+// Written for the 2018 ffmpeg on the server: every branch is padded to the advert's length, so amix's 1/n is undone by volume=n.
+export function audioGraph(total: number, music: number | null, voices: { input: number; start: number }[]): string | null {
+  const fmt = "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo";
+  const parts: string[] = [];
+  const bus: string[] = [];
+  if (music != null) {
+    parts.push(`[${music}:a]${fmt},atrim=duration=${total},afade=t=out:st=${Math.max(0, total - 1.5)}:d=1.5,volume=${voices.length ? 0.25 : 0.8}[mus]`);
+    bus.push("[mus]");
+  }
+  voices.forEach((v, k) => {
+    const ms = Math.round(v.start * 1000);
+    parts.push(`[${v.input}:a]${fmt},volume=1.8,adelay=${ms}|${ms},apad,atrim=duration=${total}[vo${k}]`);
+    bus.push(`[vo${k}]`);
+  });
+  if (!bus.length) return null;
+  if (bus.length === 1) parts.push(`${bus[0]}apad,atrim=duration=${total},alimiter=limit=0.8:level=0[aout]`);
+  else parts.push(`${bus.join("")}amix=inputs=${bus.length}:duration=longest:dropout_transition=0,volume=${bus.length},atrim=duration=${total},alimiter=limit=0.8:level=0[aout]`);
+  return parts.join(";");
+}
+
+// A voice line cut to its scene: silence trimmed off both ends, sped up (at most 1.4x) when it runs past the slot.
+const VOICE_SLOT = SCENE_SECONDS - 0.3;
+async function fitVoice(input: string, output: string): Promise<number> {
+  const trimmed = output.replace(/\.wav$/, "-t.wav");
+  const strip = "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.05,areverse,silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.05,areverse";
+  const run = (inp: string, out: string, af: string) => new Promise<void>((res, rej) =>
+    ffmpeg(inp).audioFilters(af).outputOptions(["-ac 1", "-ar 24000", "-c:a pcm_s16le", "-bitexact", "-map_metadata -1"]).output(out).on("end", () => res()).on("error", rej).run());
+  await run(input, trimmed, strip);
+  const secs = ((await stat(trimmed)).size - 44) / (24000 * 2);
+  if (secs < 0.3) throw new Error("voice line came back silent");
+  const speed = secs > VOICE_SLOT ? Math.min(1.4, secs / VOICE_SLOT) : 1;
+  await run(trimmed, output, `atempo=${speed.toFixed(3)},atrim=duration=${VOICE_SLOT},afade=t=out:st=${VOICE_SLOT - 0.15}:d=0.15`);
+  return Math.min(VOICE_SLOT, secs / speed);
+}
+
 export async function runDirectorJob(jobId: string): Promise<void> {
   const job = await db.job.findUnique({ where: { id: jobId }, include: { project: true } });
   if (!job) return;
   const p = job.params as unknown as DirectorParams;
   const userId = job.project.userId;
   const workDir = await mkdtemp(join(tmpdir(), "vidora-dir-"));
-  const made: { file: string; caption: string }[] = [];
+  const made: { file: string; caption: string; voice: string }[] = [];
   try {
     // 1. One real clip per scene, 3 scenes filmed at the same time, kept in order. A scene that fails is tried once
     // more, then skipped (and not charged). A payment or key problem stops everything and gives all credits back.
-    const clips: ({ file: string; caption: string } | null)[] = p.scenes.map(() => null);
+    const clips: ({ file: string; caption: string; voice: string } | null)[] = p.scenes.map(() => null);
     let done = 0, next = 0, stop: unknown = null;
     const filmOne = async (i: number) => {
       const sc = p.scenes[i];
@@ -105,7 +143,7 @@ export async function runDirectorJob(jobId: string): Promise<void> {
         if (res?.ok) {
           const file = join(workDir, `scene-${i}.mp4`);
           await writeFile(file, Buffer.from(await res.arrayBuffer()));
-          clips[i] = { file, caption: sc.caption };
+          clips[i] = { file, caption: sc.caption, voice: sc.voice ?? "" };
         }
       }
       done++;
@@ -145,6 +183,26 @@ export async function runDirectorJob(jobId: string): Promise<void> {
       const a = await db.asset.findFirst({ where: { id: p.musicAssetId, userId, kind: "AUDIO" } });
       if (a) { music = join(workDir, "music"); await downloadToLocalFile(a.storagePath, music); }
     }
+    // Voice-over: each line read by the chosen voice, two at a time. A line that can't be voiced is left out.
+    const voiceFiles: { file: string; start: number }[] = [];
+    let voiceMissed = 0;
+    if (p.voice) {
+      await setJob(jobId, { status: "EXPORTING", progress: 89, statusMessage: "Recording the voice-over" }).catch(() => {});
+      const lines = made.map((m, i) => ({ i, text: m.voice.trim() })).filter((l) => l.text);
+      let k = 0;
+      await Promise.all(Array.from({ length: Math.min(2, lines.length) }, async () => {
+        while (k < lines.length) {
+          const l = lines[k++];
+          try {
+            const raw = join(workDir, `voice-${l.i}-raw.wav`), fit = join(workDir, `voice-${l.i}.wav`);
+            await writeFile(raw, await speak(l.text, p.voice!));
+            await fitVoice(raw, fit);
+            voiceFiles.push({ file: fit, start: l.i * SCENE_SECONDS + 0.15 });
+          } catch (err) { voiceMissed++; console.error(`[director ${jobId}] voice line ${l.i + 1}:`, err); }
+        }
+      }));
+      voiceFiles.sort((a, b) => a.start - b.start);
+    }
     const total = made.length * SCENE_SECONDS + (end ? END_SECONDS : 0);
     const out = join(workDir, "advert.mp4");
     await new Promise<void>((resolve, reject) => {
@@ -153,15 +211,15 @@ export async function runDirectorJob(jobId: string): Promise<void> {
       if (endImage) cmd.input(endImage).inputOptions(["-loop 1", `-t ${END_SECONDS}`]);
       // Music loops if it is shorter than the advert (it never shortens the video), then fades out at the end.
       if (music) cmd.input(music).inputOptions(["-stream_loop -1"]);
+      for (const v of voiceFiles) cmd.input(v.file);
       let graph = joinGraph(made.length, sz, capFiles, end);
       const maps = ["-map [out]"];
-      if (music) {
-        const mi = made.length + (endImage ? 1 : 0);
-        graph += `;[${mi}:a]atrim=duration=${total},afade=t=out:st=${Math.max(0, total - 1.5)}:d=1.5,volume=0.8[aout]`;
-        maps.push("-map [aout]");
-      }
+      const mi = made.length + (endImage ? 1 : 0);
+      const firstVoice = mi + (music ? 1 : 0);
+      const sound = audioGraph(total, music ? mi : null, voiceFiles.map((v, k) => ({ input: firstVoice + k, start: v.start })));
+      if (sound) { graph += ";" + sound; maps.push("-map [aout]"); }
       cmd.complexFilter(graph)
-        .outputOptions([...maps, "-c:v libx264", "-preset veryfast", "-crf 23", "-pix_fmt yuv420p", "-movflags +faststart", ...(music ? ["-c:a aac", "-b:a 128k", "-shortest"] : []), "-threads 2"])
+        .outputOptions([...maps, "-c:v libx264", "-preset veryfast", "-crf 23", "-pix_fmt yuv420p", "-movflags +faststart", ...(sound ? ["-c:a aac", "-b:a 128k", "-shortest"] : []), "-threads 2"])
         .output(out)
         .on("end", () => resolve())
         .on("error", (e) => reject(e))
@@ -186,7 +244,10 @@ export async function runDirectorJob(jobId: string): Promise<void> {
     if (refund > 0) await db.user.update({ where: { id: userId }, data: { credits: { increment: refund } } });
     await setJob(jobId, {
       status: "COMPLETED", progress: 100, resultAssetId: asset.id, thumbnailAssetId, creditsCharged: charged,
-      statusMessage: made.length < p.scenes.length ? `Done — ${p.scenes.length - made.length} scene(s) couldn't be filmed and weren't charged` : "Done",
+      statusMessage: [
+        made.length < p.scenes.length ? `${p.scenes.length - made.length} scene(s) couldn't be filmed and weren't charged` : "",
+        voiceMissed ? `${voiceMissed} voice line(s) couldn't be recorded` : "",
+      ].filter(Boolean).join(" · ").replace(/^(.+)$/, "Done — $1") || "Done",
     });
   } catch (err) {
     console.error(`[director ${jobId}] failed:`, err);

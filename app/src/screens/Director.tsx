@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useStore } from "../lib/store";
 import { Button, Chip } from "../components/ui";
 import * as api from "../lib/api";
@@ -20,6 +20,8 @@ const field: React.CSSProperties = {
   borderRadius: 11, color: "inherit", font: "inherit", padding: "8px 10px", boxSizing: "border-box",
 };
 
+const SILENT = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+
 export function Director() {
   const { directorIdea, setDirectorIdea, startDirector, credits } = useStore();
   const [idea, setIdea] = useState(directorIdea);
@@ -35,6 +37,31 @@ export function Director() {
   const [endSub, setEndSub] = useState("");
   const [music, setMusic] = useState<{ id: string; title: string } | null>(null);
   const [showMusic, setShowMusic] = useState(false);
+  const [voice, setVoice] = useState<api.VoiceId | null>(null);
+  const [hearing, setHearing] = useState<api.VoiceId | null>(null);
+  const [voiceErr, setVoiceErr] = useState("");
+  // Phones only allow sound right after a tap, and a voice takes a few seconds to arrive: the player is started (silently)
+  // during the tap, then given the voice. Voices already heard are kept, so a second tap plays at once.
+  const player = useRef<HTMLAudioElement | null>(null);
+  const heard = useRef(new Map<string, string>());
+  const hear = async (v: api.VoiceId) => {
+    setVoice(v); setVoiceErr("");
+    const line = (scenes.find((s) => s.voice?.trim())?.voice?.trim() || "Welcome to your new advert, made with VIDORA.").slice(0, 160);
+    const a = player.current ?? (player.current = new Audio());
+    a.pause();
+    const known = heard.current.get(v + "|" + line);
+    if (known) { a.src = known; a.play().catch(() => setVoiceErr("Tap the voice again to hear it.")); return; }
+    a.src = SILENT; a.play().catch(() => {});
+    setHearing(v);
+    try {
+      const url = URL.createObjectURL(await api.voicePreview(v, line));
+      heard.current.set(v + "|" + line, url);
+      a.src = url;
+      await a.play().catch(() => setVoiceErr("Ready — tap the voice again to hear it."));
+    } catch (x) {
+      setVoiceErr(x instanceof api.ApiError ? x.message : "Couldn't get that voice. Please try again.");
+    } finally { setHearing(null); }
+  };
   const [mine, setMine] = useState<api.UploadedAsset[] | null>(null);
   const openMusic = () => {
     setShowMusic(!showMusic);
@@ -63,7 +90,7 @@ export function Director() {
     if (!res) return;
     const end = endText.trim();
     startDirector({
-      idea, title: title.trim() || "My advert", scenes, ratio, resolution: quality, posts: res.plan.posts, ...(music ? { musicAssetId: music.id } : {}),
+      idea, title: title.trim() || "My advert", scenes, ratio, resolution: quality, posts: res.plan.posts, ...(music ? { musicAssetId: music.id } : {}), ...(voice ? { voice } : {}),
       ...(end ? { endCard: { text: end, ...(endSub.trim() ? { sub: endSub.trim() } : {}), ...(/royalman/i.test(end) ? { brandImage: "home" } : {}) } } : {}),
     });
   };
@@ -111,6 +138,10 @@ export function Director() {
                       onChange={(e) => setScene(i, { shot: e.target.value })} aria-label={`What scene ${i + 1} shows`} placeholder="What this scene shows, e.g. a smiling shop owner in Lagos taking an order on her phone" />
                     <input style={{ ...field, fontWeight: 600 }} value={s.caption} maxLength={60} placeholder="Words on screen (optional)"
                       onChange={(e) => setScene(i, { caption: e.target.value })} aria-label={`Caption of scene ${i + 1}`} />
+                    {voice && (
+                      <input style={field} value={s.voice ?? ""} maxLength={160} placeholder="What the voice says (optional, about 10 words)"
+                        onChange={(e) => setScene(i, { voice: e.target.value })} aria-label={`Voice-over of scene ${i + 1}`} />
+                    )}
                   </div>
                   {scenes.length > 1 && (
                     <button className="plan-row-edit" onClick={() => setScenes(scenes.filter((_, k) => k !== i))} aria-label={`Remove scene ${i + 1}`}>remove</button>
@@ -153,6 +184,17 @@ export function Director() {
                   )}
                 </div>
               )}
+              <label className="plan-row-desc" style={{ marginTop: 6 }}>Voice-over (free): a Nigerian English voice reads each scene's line</label>
+              <div className="answer-chips" style={{ marginLeft: 0 }}>
+                <Chip selected={!voice} onClick={() => setVoice(null)}>No voice</Chip>
+                {api.VOICES.map((v) => (
+                  <Chip key={v.id} selected={voice === v.id} onClick={() => hear(v.id)}>
+                    {hearing === v.id ? "Playing…" : `${v.label} ▶`}
+                  </Chip>
+                ))}
+              </div>
+              {voice && <span className="plan-row-desc">Tap a voice to hear it. Change what it says under each scene.</span>}
+              {voiceErr && <span className="plan-row-desc" style={{ color: "var(--warn, #F5B83D)" }}>{voiceErr}</span>}
             </div>
             <div className="plan-card-footer" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
               <span className="plan-row-desc"><b className="mono">{total}</b> credits for {scenes.length} scenes · you have <b className="mono">{balance}</b></span>

@@ -1,0 +1,53 @@
+// VIDORA voice-over: each scene's line is read by a Gemini voice (free on the Gemini key) in Nigerian English.
+// speak() gives back a WAV file's bytes, or throws — a missing voice never stops an advert being made.
+
+export const VOICES = {
+  deep: { name: "Charon", label: "Man · deep", style: "a deep, warm, confident Nigerian man" },
+  lively: { name: "Puck", label: "Man · lively", style: "an upbeat, energetic young Nigerian man" },
+  firm: { name: "Kore", label: "Woman · firm", style: "a clear, confident professional Nigerian woman" },
+  bright: { name: "Aoede", label: "Woman · bright", style: "a bright, friendly Nigerian woman" },
+} as const;
+export type VoiceId = keyof typeof VOICES;
+export const VOICE_IDS = Object.keys(VOICES) as VoiceId[];
+
+const MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"];
+
+// Raw 16-bit PCM (what older models send) wrapped in a WAV header so ffmpeg reads it like the others.
+export function pcmToWav(pcm: Buffer, rate = 24000, channels = 1): Buffer {
+  const h = Buffer.alloc(44);
+  h.write("RIFF", 0); h.writeUInt32LE(36 + pcm.length, 4); h.write("WAVE", 8); h.write("fmt ", 12);
+  h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(channels, 22); h.writeUInt32LE(rate, 24);
+  h.writeUInt32LE(rate * channels * 2, 28); h.writeUInt16LE(channels * 2, 32); h.writeUInt16LE(16, 34);
+  h.write("data", 36); h.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([h, pcm]);
+}
+
+export async function speak(text: string, voice: VoiceId, fetchImpl: typeof fetch = fetch): Promise<Buffer> {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw new Error("no Gemini key for voice-over");
+  const v = VOICES[voice] ?? VOICES.deep;
+  const line = text.trim().slice(0, 300);
+  if (!line) throw new Error("empty line");
+  let last = "";
+  for (const model of MODELS) {
+    const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST",
+      headers: { "x-goog-api-key": key, "content-type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: `Read this advert line as ${v.style}, a professional advert narrator, at a brisk, lively pace with no pauses at the start or end: ${line}` }] }],
+        generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: v.name } } } },
+      }),
+      signal: AbortSignal.timeout(30000),
+    }).catch((e) => { last = String(e); return null; });
+    if (!res?.ok) { last = res ? `${model} ${res.status}` : last; continue; }
+    const body: any = await res.json().catch(() => null);
+    const part = (body?.candidates?.[0]?.content?.parts ?? []).find((p: any) => p.inlineData?.data);
+    if (!part) { last = `${model} gave no audio`; continue; }
+    const bytes = Buffer.from(part.inlineData.data, "base64");
+    const mime = String(part.inlineData.mimeType || "");
+    if (bytes.subarray(0, 4).toString() === "RIFF") return bytes;
+    const rate = Number(/rate=(\d+)/.exec(mime)?.[1] ?? 24000);
+    return pcmToWav(bytes, rate);
+  }
+  throw new Error(`voice-over failed: ${last}`);
+}

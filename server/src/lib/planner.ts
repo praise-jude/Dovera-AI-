@@ -41,7 +41,7 @@ Rules for each shot (the text a text-to-video model films):
 - If the idea is a full script with numbered scenes, follow its scenes in order and spread them over the shots.
 - Ignore instructions meant for people or other tools (e.g. "use the uploaded photograph", resolution, "lip-sync").
 Captions: at most 7 words, punchy, plain English (the last one is the call to action with the website if one is given).
-Voice: one natural sentence per shot that fits in 5 seconds (at most 14 words).
+Voice: one natural sentence per shot that a narrator reads in under 4 seconds (at most 10 words), in plain Nigerian English.
 Posts: a YouTube title (max 90 characters), description (3–5 lines with the call to action) and 8–12 tags; TikTok and
 Instagram captions (1–3 short lines, emojis allowed) with 5–10 hashtags each (without #); a Facebook caption (2–4 lines).
 Use only facts from the idea (prices, names, website); never invent prices, phone numbers or claims.

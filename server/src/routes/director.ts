@@ -6,6 +6,7 @@ import { requireAuth, type AuthedRequest } from "../lib/auth.js";
 import { falCreditMultiplierFor, isFalConfigured } from "../lib/fal.js";
 import { MAX_SCENES, planVideo, SCENE_SECONDS } from "../lib/planner.js";
 import { blockedReason } from "../lib/promptGuard.js";
+import { speak, VOICE_IDS, VOICES, type VoiceId } from "../lib/voice.js";
 import { runDirectorJob, type DirectorParams } from "../worker/director.js";
 
 // VIDORA Director: paste an idea → a shot list (POST /director/plan, free) → edit it → a real advert made of AI
@@ -33,6 +34,26 @@ directorRouter.post("/plan", async (req: AuthedRequest, res) => {
   res.json({ plan, ready: isFalConfigured(), credits: user.credits, prices: { "480p": creditsPerScene("480p"), "720p": creditsPerScene("720p"), "1080p": creditsPerScene("1080p") }, sceneSeconds: SCENE_SECONDS, maxScenes: MAX_SCENES });
 });
 
+// The voices, and a short free sample of one, so the customer hears it before filming.
+directorRouter.get("/voices", (_req, res) => { res.json({ voices: VOICE_IDS.map((id) => ({ id, label: VOICES[id].label })) }); });
+const previews = new Map<string, number[]>();
+directorRouter.post("/voice-preview", async (req: AuthedRequest, res) => {
+  const b = z.object({ voice: z.enum(VOICE_IDS as [VoiceId, ...VoiceId[]]), text: z.string().trim().min(2).max(160) }).safeParse(req.body ?? {});
+  if (!b.success) { res.status(400).json({ error: "Choose a voice and a line to hear." }); return; }
+  if (blockedReason(b.data.text)) { res.status(400).json({ error: "That line can't be read out." }); return; }
+  // At most 10 samples a minute per person (the free Gemini voice has a daily limit shared by everyone).
+  const now = Date.now(), recent = (previews.get(req.userId!) ?? []).filter((t) => now - t < 60_000);
+  if (recent.length >= 10) { res.status(429).json({ error: "Please wait a minute before trying more voices." }); return; }
+  previews.set(req.userId!, [...recent, now]);
+  try {
+    const wav = await speak(b.data.text, b.data.voice);
+    res.set({ "content-type": "audio/wav", "cache-control": "no-store" }).send(wav);
+  } catch (err) {
+    console.error("[voice-preview]", err);
+    res.status(503).json({ error: "The voice is busy right now — try again in a moment." });
+  }
+});
+
 const sceneSchema = z.object({ shot: z.string().trim().min(10).max(900), caption: z.string().trim().max(60).default(""), voice: z.string().trim().max(160).default("") });
 const renderSchema = z.object({
   projectId: z.string().optional(),
@@ -43,6 +64,7 @@ const renderSchema = z.object({
   resolution: z.enum(["480p", "720p", "1080p"]).default("480p"),
   endCard: z.object({ text: z.string().trim().min(1).max(60), sub: z.string().trim().max(80).optional(), brandImage: z.string().regex(/^[a-z-]{2,30}$/).optional() }).optional(),
   musicAssetId: z.string().optional(),
+  voice: z.enum(VOICE_IDS as [VoiceId, ...VoiceId[]]).optional(),
   posts: z.any().optional(),
 });
 
@@ -66,7 +88,7 @@ directorRouter.post("/render", async (req: AuthedRequest, res) => {
   }
   try {
     project ??= await db.project.create({ data: { userId: req.userId!, name: d.title } });
-    const params: DirectorParams = { director: true, idea: d.idea, title: d.title, scenes: d.scenes, ratio: d.ratio, resolution: d.resolution, endCard: d.endCard, musicAssetId: d.musicAssetId, posts: d.posts, creditsPerScene: perScene };
+    const params: DirectorParams = { director: true, idea: d.idea, title: d.title, scenes: d.scenes, ratio: d.ratio, resolution: d.resolution, endCard: d.endCard, musicAssetId: d.musicAssetId, voice: d.voice, posts: d.posts, creditsPerScene: perScene };
     const job = await db.job.create({ data: { projectId: project.id, type: "TEXT_TO_VIDEO", provider: "fal", status: "QUEUED", statusMessage: "Waiting to start", params: params as object, creditsEstimated: estimate } });
     waitUntil(runDirectorJob(job.id));
     res.status(202).json({ job, projectId: project.id, creditsEstimated: estimate });

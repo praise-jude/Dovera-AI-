@@ -417,6 +417,27 @@ export interface DirectorRenderInput {
   endCard?: { text: string; sub?: string; brandImage?: string };
   posts?: PlatformPosts;
   musicAssetId?: string;
+  voice?: VoiceId;
+}
+
+// Voice-over: each scene's line read aloud in Nigerian English (free).
+export type VoiceId = "deep" | "lively" | "firm" | "bright";
+export const VOICES: { id: VoiceId; label: string }[] = [
+  { id: "deep", label: "Man · deep" }, { id: "lively", label: "Man · lively" },
+  { id: "firm", label: "Woman · firm" }, { id: "bright", label: "Woman · bright" },
+];
+export async function voicePreview(voice: VoiceId, text: string): Promise<Blob> {
+  const token = getToken();
+  const res = await fetch(`${API_BASE}/director/voice-preview`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ voice, text }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new ApiError(body?.error || "Couldn't play that voice. Please try again.", res.status);
+  }
+  return res.blob();
 }
 export async function renderDirector(input: DirectorRenderInput): Promise<{ job: JobRecord; projectId: string; creditsEstimated: number }> {
   return request("/director/render", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
