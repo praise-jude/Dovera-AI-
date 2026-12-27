@@ -98,6 +98,9 @@ export async function createTextToVideoTask(
         prompt: safePrompt(opts.prompt),
         negative_prompt: safeNegative(opts.negativePrompt),
         enable_safety_checker: true,
+        // Off: fal rewrites the prompt with its own AI otherwise, and that rewrite has filmed a different story
+        // (a TV drama instead of a Lagos office) and once a lingerie shoot. Film exactly the scene we wrote.
+        enable_prompt_expansion: false,
         aspect_ratio: opts.aspectRatio,
         duration: String(opts.duration),
         resolution: opts.resolution,
@@ -119,6 +122,9 @@ export async function createImageToVideoTask(
         prompt: safePrompt(opts.prompt),
         negative_prompt: safeNegative(opts.negativePrompt),
         enable_safety_checker: true,
+        // Off: fal rewrites the prompt with its own AI otherwise, and that rewrite has filmed a different story
+        // (a TV drama instead of a Lagos office) and once a lingerie shoot. Film exactly the scene we wrote.
+        enable_prompt_expansion: false,
         image_url: opts.imageUrl,
         duration: String(opts.duration),
         resolution: opts.resolution,
