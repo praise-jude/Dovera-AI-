@@ -24,6 +24,7 @@ import { MusicLibrary } from "./screens/MusicLibrary";
 import { Billing } from "./screens/Billing";
 import { Account } from "./screens/Account";
 import { Admin } from "./screens/Admin";
+import { Autopost } from "./screens/Autopost";
 import type { FC } from "react";
 import type { Screen } from "./lib/types";
 
@@ -49,6 +50,7 @@ const SCREEN_MAP: Record<Screen, FC> = {
   billing: Billing,
   account: Account,
   admin: Admin,
+  autopost: Autopost,
 };
 
 // screens where the header/tab chrome is suppressed for a focused, full-bleed moment

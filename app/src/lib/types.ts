@@ -19,7 +19,8 @@ export type Screen =
   | "music-library"
   | "billing"
   | "account"
-  | "admin";
+  | "admin"
+  | "autopost";
 
 export type Mode = "Text → Video" | "Image → Video" | "Director";
 

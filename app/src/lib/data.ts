@@ -121,4 +121,5 @@ export const SCREEN_META: Record<string, { title: string; subtitle: string }> = 
   billing: { title: "Credits", subtitle: "Buy credits with Korapay" },
   account: { title: "Account", subtitle: "Sign up, log in, switch devices" },
   admin: { title: "Control center", subtitle: "Sales, users, videos and costs" },
+  autopost: { title: "Auto-post", subtitle: "Facebook and Instagram" },
 };

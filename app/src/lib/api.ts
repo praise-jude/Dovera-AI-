@@ -545,3 +545,30 @@ export const getReferral = () => request<ReferralInfo>("/referral");
 export const joinInvite = (code: string) =>
   request<ReferralInfo & { ok: true }>("/referral/join", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
 export const inviteLink = (code: string) => `https://vidora.royalmancloud.com/?ref=${code}`;
+
+// Auto-post to Facebook Pages and Instagram.
+export interface SocialAccount { id: string; platform: "facebook" | "instagram"; name: string; picture: string | null }
+export interface SocialPost { id: string; platform: "facebook" | "instagram"; account: string; jobId: string; caption: string; at: string; status: "scheduled" | "posting" | "posted" | "failed" | "cancelled"; error: string | null; permalink: string | null; postedAt: string | null }
+export type SocialStatus = { available: false } | { available: true; ready: boolean; accounts: SocialAccount[]; posts: SocialPost[] };
+export const getSocialStatus = () => request<SocialStatus>("/social/status");
+export const connectFacebook = () => request<{ url: string }>("/social/connect", { method: "POST" });
+export const disconnectSocial = (id: string) => request<{ ok: true }>(`/social/accounts/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const schedulePosts = (jobId: string, items: { accountId: string; caption: string }[], when: string | null) =>
+  request<{ posts: SocialPost[] }>("/social/posts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jobId, items, when }) });
+export const cancelPost = (id: string) => request<{ ok: true }>(`/social/posts/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+export const retryPost = (id: string) => request<{ ok: true }>(`/social/posts/${encodeURIComponent(id)}/retry`, { method: "POST" });
+
+export interface AutopostSettings {
+  appId: string | null; secretSet: boolean; fromEnv: boolean; public: boolean;
+  urls: { redirect: string; deauthorize: string; dataDeletion: string; privacy: string; terms: string; site: string };
+  stats: { accounts: number; people: number; waiting: number; posted: number; failed: number };
+}
+export const adminAutopost = () => request<AutopostSettings>("/admin/autopost");
+export const saveAdminAutopost = (b: { appId?: string; secret?: string; public?: boolean; clear?: boolean }) =>
+  request<AutopostSettings>("/admin/autopost", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
+
+// fal.ai balance (control center).
+export type FalInfo = ({ ok: true; balance: number; currency: string } | { ok: false; why: "no-key" | "no-permission" | "bad-key" | "failed" }) & { at: number; lowAt: number; low: boolean; keySet: boolean; topUpUrl: string };
+export const adminFal = (fresh = false) => request<FalInfo>(`/admin/fal${fresh ? "?fresh=1" : ""}`);
+export const saveAdminFal = (b: { key?: string; lowAt?: number; clear?: boolean }) =>
+  request<FalInfo>("/admin/fal", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });

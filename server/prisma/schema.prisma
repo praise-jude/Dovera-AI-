@@ -102,6 +102,8 @@ model User {
   projects Project[]
   assets   Asset[]
   payments Payment[]
+  socialAccounts SocialAccount[]
+  socialPosts    SocialPost[]
 
   @@index([referredById])
 }
@@ -209,4 +211,58 @@ model EmailCode {
   createdAt DateTime @default(now())
 
   @@index([email, purpose])
+}
+
+// Auto-posting. A customer's connected Facebook Page or Instagram business account. The Page token Meta gives after
+// "Connect Facebook" doesn't expire; it is kept encrypted (tokenSealed) and never sent to the app.
+model SocialAccount {
+  id          String   @id @default(cuid())
+  userId      String
+  platform    String // "facebook" | "instagram"
+  accountId   String // Page id, or Instagram business account id
+  name        String
+  pictureUrl  String?
+  pageId      String // the Facebook Page (for Instagram: the Page it is linked to)
+  metaUserId  String // the Facebook person who connected it (for Meta's "remove app" / data deletion requests)
+  tokenSealed String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user  User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  posts SocialPost[]
+
+  @@unique([userId, platform, accountId])
+  @@index([metaUserId])
+}
+
+// One advert posted (or to be posted) to one account. status: scheduled | posting | posted | failed | cancelled.
+model SocialPost {
+  id          String    @id @default(cuid())
+  userId      String
+  accountId   String
+  jobId       String
+  assetId     String
+  caption     String
+  scheduledAt DateTime
+  status      String    @default("scheduled")
+  attempts    Int       @default(0)
+  externalId  String?
+  permalink   String?
+  error       String?
+  postedAt    DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  account SocialAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([status, scheduledAt])
+  @@index([userId])
+}
+
+// Settings the owner changes in the control center (e.g. the Meta app keys). Secret values are stored encrypted.
+model AppSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
 }

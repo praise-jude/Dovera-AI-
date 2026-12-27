@@ -6,8 +6,10 @@ import { notifyGenerationDone } from "./notifications";
 
 // Coming back from a Korapay checkout (?reference=...) opens Billing, which confirms the payment.
 const backFromPayment = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("reference");
+// Back from connecting Facebook (?autopost=...) or the "post failed" email (?screen=autopost) opens Auto-post.
+const openAutopost = typeof window !== "undefined" && (() => { const q = new URLSearchParams(window.location.search); return q.has("autopost") || q.get("screen") === "autopost"; })();
 const initialState: ViewState = {
-  screen: backFromPayment ? "billing" : "home",
+  screen: backFromPayment ? "billing" : openAutopost ? "autopost" : "home",
   prevScreen: "home",
   mode: "Director",
   chat: 1,

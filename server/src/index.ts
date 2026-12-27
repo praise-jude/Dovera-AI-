@@ -13,6 +13,9 @@ import { sharedMediaRouter } from "./lib/sharedMedia.js";
 import { brandRouter } from "./routes/brand.js";
 import { adminRouter } from "./routes/admin.js";
 import { referralRouter } from "./routes/referral.js";
+import { socialRouter } from "./routes/social.js";
+import { startAutopost } from "./worker/autopost.js";
+import { startFalWatch } from "./lib/falBalance.js";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -46,6 +49,7 @@ api.use("/media", sharedMediaRouter);
 api.use("/brand", brandRouter);
 api.use("/admin", adminRouter);
 api.use("/referral", referralRouter);
+api.use("/social", socialRouter);
 
 api.use((req, res) => {
   res.status(404).json({ error: "Not found." });
@@ -72,4 +76,9 @@ const PORT = Number(process.env.PORT) || 8080;
 const HOST = process.env.HOST || undefined; // 127.0.0.1 on the Royalman server: only the tunnel reaches it
 app.listen(PORT, HOST as string, () => {
   console.log(`VIDORA API listening on port ${PORT}`);
+  // Planned Facebook/Instagram posts. Only the live server posts (a computer running a copy against the same database
+  // would otherwise try too); AUTOPOST_WORKER=1 or 0 overrides that.
+  if (process.env.AUTOPOST_WORKER ? process.env.AUTOPOST_WORKER === "1" : !!WEB_DIR) { startAutopost(); console.log("Auto-posting is on"); }
+  // Emails the owners (once a day) when the fal.ai balance is under the warning level. Live server only.
+  if (WEB_DIR) startFalWatch();
 });

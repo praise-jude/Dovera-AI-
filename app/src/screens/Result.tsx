@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { AutoPostCard } from "../components/AutoPostCard";
 import * as api from "../lib/api";
 import { useStore } from "../lib/store";
 import { Button, Chip, Placeholder } from "../components/ui";
@@ -248,6 +249,7 @@ export function Result() {
       {realResultUrl && realResultJobId && realJobType === "TEXT_TO_VIDEO" && <RefilmScenes jobId={realResultJobId} onWatch={watch} />}
 
       {realResultUrl && realPosts && <ReadyPosts posts={realPosts} />}
+      {realResultUrl && realResultJobId && <AutoPostCard jobId={realResultJobId} posts={realPosts ?? null} />}
 
       {realResultUrl ? (
         <div className="result-header">

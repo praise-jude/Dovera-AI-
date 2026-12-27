@@ -5,6 +5,10 @@ import { requireAuth, type AuthedRequest } from "../lib/auth.js";
 import { isFalConfigured } from "../lib/fal.js";
 import { mailConfigured } from "../lib/mail.js";
 import { isOwner } from "./auth.js";
+import { getSecret, getSetting, setSetting } from "../lib/settings.js";
+import { checkMetaApp } from "../lib/meta.js";
+import { FAL_TOP_UP_URL, falBalance, falLowAt, saveFalBillingKey } from "../lib/falBalance.js";
+import { PUBLIC_URL, callbackUrl } from "../lib/socialLinks.js";
 
 // VIDORA admin control center: sales, users, videos and costs, for the owner accounts (OWNER_EMAILS) only. Everyone else
 // gets 404, as if it didn't exist. Credits are worth about 1 US cent of fal.ai video each (25 credits = a 5-second 480p
@@ -129,4 +133,78 @@ adminRouter.post("/users/:id/credits", async (req: AuthedRequest, res) => {
 adminRouter.get("/failed", async (_req, res) => {
   const jobs = await db.job.findMany({ where: { status: "FAILED" }, orderBy: { createdAt: "desc" }, take: 30, select: { id: true, type: true, createdAt: true, error: true, creditsEstimated: true, project: { select: { name: true, user: { select: { id: true, email: true } } } } } });
   res.json({ jobs: jobs.map((j) => ({ id: j.id, type: j.type, at: j.createdAt, error: j.error, credits: j.creditsEstimated, title: j.project.name, userId: j.project.user.id, email: j.project.user.email })) });
+});
+
+// ---- Auto-posting settings: the Meta app keys and whether every customer sees Auto-post ----
+const autopostSchema = z.object({
+  appId: z.string().trim().regex(/^\d{6,25}$/, "The App ID is the long number at the top of your Meta app.").optional(),
+  secret: z.string().trim().regex(/^[a-f0-9]{32}$/i, "The App secret is 32 letters and numbers (Meta app → App settings → Basic → Show).").optional(),
+  public: z.boolean().optional(),
+  clear: z.boolean().optional(),
+});
+async function autopostInfo() {
+  const [appId, secretSet, pub, accounts, people, waiting, posted, failed] = await Promise.all([
+    getSetting("meta_app_id"), getSecret("meta_app_secret").then((s) => !!s), getSetting("autopost_public"),
+    db.socialAccount.count(), db.socialAccount.groupBy({ by: ["userId"] }).then((r) => r.length),
+    db.socialPost.count({ where: { status: "scheduled" } }), db.socialPost.count({ where: { status: "posted" } }), db.socialPost.count({ where: { status: "failed" } }),
+  ]);
+  const site = PUBLIC_URL();
+  return {
+    appId: process.env.META_APP_ID || appId, secretSet: !!process.env.META_APP_SECRET || secretSet, fromEnv: !!process.env.META_APP_ID,
+    public: pub === "1",
+    urls: { redirect: callbackUrl(), deauthorize: callbackUrl().replace(/callback$/, "deauthorize"), dataDeletion: callbackUrl().replace(/callback$/, "data-deletion"), privacy: `${site}/privacy.html`, terms: `${site}/terms.html`, site },
+    stats: { accounts, people, waiting, posted, failed },
+  };
+}
+adminRouter.get("/autopost", async (_req, res) => { res.json(await autopostInfo()); });
+adminRouter.post("/autopost", async (req: AuthedRequest, res) => {
+  const b = autopostSchema.safeParse(req.body ?? {});
+  if (!b.success) { res.status(400).json({ error: b.error.issues[0]?.message ?? "Check the values." }); return; }
+  const { appId, secret, public: pub, clear } = b.data;
+  if (clear) {
+    await setSetting("meta_app_id", null); await setSetting("meta_app_secret", null); await setSetting("autopost_public", null);
+    console.log(`[admin] ${req.userId} removed the Meta app keys`);
+    res.json(await autopostInfo()); return;
+  }
+  if (appId || secret) {
+    const id = appId ?? (await getSetting("meta_app_id")), sec = secret ?? (await getSecret("meta_app_secret"));
+    if (!id || !sec) { res.status(400).json({ error: "Enter both the App ID and the App secret." }); return; }
+    let name: string;
+    try { name = await checkMetaApp(id, sec); }
+    catch { res.status(400).json({ error: "Meta didn't accept that App ID and secret together. Copy them again from App settings → Basic." }); return; }
+    await setSetting("meta_app_id", id); await setSetting("meta_app_secret", sec, true);
+    console.log(`[admin] ${req.userId} saved the Meta app keys (${name})`);
+  }
+  if (pub !== undefined) {
+    await setSetting("autopost_public", pub ? "1" : null);
+    console.log(`[admin] ${req.userId} turned auto-posting ${pub ? "on for every customer" : "to owners only"}`);
+  }
+  res.json(await autopostInfo());
+});
+
+// ---- fal.ai balance ----
+const falSchema = z.object({
+  key: z.string().trim().min(10, "Paste the whole fal key.").max(300).optional(),
+  lowAt: z.number().min(1).max(100_000).optional(),
+  clear: z.boolean().optional(),
+});
+async function falInfo(fresh = false) {
+  const [b, lowAt, keySet] = await Promise.all([falBalance(fresh), falLowAt(), getSecret("fal_billing_key").then((k) => !!k)]);
+  return { ...b, lowAt, low: b.ok && b.balance < lowAt, keySet, topUpUrl: FAL_TOP_UP_URL };
+}
+adminRouter.get("/fal", async (req, res) => { res.json(await falInfo(req.query.fresh === "1")); });
+adminRouter.post("/fal", async (req: AuthedRequest, res) => {
+  const b = falSchema.safeParse(req.body ?? {});
+  if (!b.success) { res.status(400).json({ error: b.error.issues[0]?.message ?? "Check the values." }); return; }
+  if (b.data.lowAt !== undefined) await setSetting("fal_low_at", String(b.data.lowAt));
+  if (b.data.clear) { await saveFalBillingKey(null); console.log(`[admin] ${req.userId} removed the fal billing key`); }
+  if (b.data.key) {
+    const r = await saveFalBillingKey(b.data.key);
+    if (!r.ok) {
+      res.status(400).json({ error: r.why === "no-permission" ? "fal says this key can't read the balance. Make the key with the READONLY or BILLING scope." : r.why === "bad-key" ? "fal didn't accept that key. Copy it again (the whole key, with the : in the middle)." : "Couldn't reach fal.ai. Try again in a minute." });
+      return;
+    }
+    console.log(`[admin] ${req.userId} saved a fal billing key`);
+  }
+  res.json(await falInfo());
 });
