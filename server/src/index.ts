@@ -6,57 +6,50 @@ import { projectsRouter } from "./routes/projects.js";
 import { assetsRouter } from "./routes/assets.js";
 import { jobsRouter } from "./routes/jobs.js";
 import { providersRouter } from "./routes/providers.js";
-import { billingRouter, handlePaystackWebhook } from "./routes/billing.js";
-import { verifyWebhookSignature } from "./lib/paystack.js";
-import { waitUntil } from "@vercel/functions";
+import { directorRouter } from "./routes/director.js";
+import { billingRouter, korapayWebhookRouter } from "./routes/billing.js";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 
 const app = express();
+app.disable("x-powered-by");
+app.set("trust proxy", 1);
+// The API lives under /api. When WEB_DIR is set (on the Royalman server) the same process also serves the built app,
+// so vidora.royalmancloud.com is one service. Without WEB_DIR (local development) the API is also reachable at /.
+const WEB_DIR = process.env.WEB_DIR ? resolve(process.env.WEB_DIR) : null;
+const api = express.Router();
 
 const allowedOrigin = process.env.CORS_ORIGIN;
-app.use(cors({ origin: allowedOrigin ? allowedOrigin.split(",") : true }));
+api.use(cors({ origin: allowedOrigin ? allowedOrigin.split(",") : true }));
 
-// Paystack signs the raw request bytes — this route must read the body as a
-// Buffer, before the global JSON parser below re-serializes/normalizes it,
-// or signature verification will fail (or worse, be silently skippable).
-app.post("/billing/webhook", express.raw({ type: "application/json", limit: "1mb" }), async (req, res) => {
-  const signature = req.header("x-paystack-signature");
-  if (!verifyWebhookSignature(req.body, signature)) {
-    res.status(401).json({ error: "Invalid signature." });
-    return;
-  }
-  let event: { event: string; data: any };
-  try {
-    event = JSON.parse(req.body.toString("utf8"));
-  } catch {
-    res.status(400).json({ error: "Malformed payload." });
-    return;
-  }
-  // Acknowledge immediately; Paystack retries on non-2xx/timeout. The actual
-  // handling continues after the response is sent — wrapped in waitUntil so
-  // Vercel's serverless runtime doesn't tear down the invocation the moment
-  // the response is flushed (see the same note in routes/jobs.ts).
-  res.status(200).json({ received: true });
-  waitUntil(
-    handlePaystackWebhook(req.body, event).catch((err) => {
-      console.error("Webhook handling failed:", err);
-    })
-  );
-});
+// Korapay payment notifications (signature checked, then the charge is confirmed with Korapay itself).
+api.use("/billing/korapay-webhook", express.json({ limit: "256kb" }), korapayWebhookRouter);
 
-app.use(express.json({ limit: "1mb" }));
+api.use(express.json({ limit: "1mb" }));
 
-app.get("/health", (_req, res) => res.json({ ok: true }));
+api.get("/health", (_req, res) => res.json({ ok: true }));
 
-app.use("/auth", authRouter);
-app.use("/projects", projectsRouter);
-app.use("/assets", assetsRouter);
-app.use("/jobs", jobsRouter);
-app.use("/providers", providersRouter);
-app.use("/billing", billingRouter);
+api.use("/auth", authRouter);
+api.use("/projects", projectsRouter);
+api.use("/assets", assetsRouter);
+api.use("/jobs", jobsRouter);
+api.use("/providers", providersRouter);
+api.use("/director", directorRouter);
+api.use("/billing", billingRouter);
 
-app.use((req, res) => {
+api.use((req, res) => {
   res.status(404).json({ error: "Not found." });
 });
+
+app.use("/api", api);
+if (WEB_DIR && existsSync(WEB_DIR)) {
+  // Hashed build files can be cached for a year; index.html must always be fresh so a new version shows at once.
+  app.use("/assets", express.static(resolve(WEB_DIR, "assets"), { immutable: true, maxAge: "365d", fallthrough: false }));
+  app.use(express.static(WEB_DIR, { index: false, maxAge: "1h" }));
+  app.get(/.*/, (_req, res) => { res.setHeader("Cache-Control", "no-cache"); res.sendFile(resolve(WEB_DIR, "index.html")); });
+} else {
+  app.use(api);
+}
 
 // Last-resort handler: never leak stack traces or raw error text to clients.
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
@@ -66,6 +59,7 @@ app.use((err: unknown, _req: express.Request, res: express.Response, _next: expr
 
 const PORT = Number(process.env.PORT) || 8080;
 
-app.listen(PORT, () => {
+const HOST = process.env.HOST || undefined; // 127.0.0.1 on the Royalman server: only the tunnel reaches it
+app.listen(PORT, HOST as string, () => {
   console.log(`VIDORA API listening on port ${PORT}`);
 });

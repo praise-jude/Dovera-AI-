@@ -21,7 +21,7 @@ const STUDIO_ICONS: Record<string, ComponentType<SVGProps<SVGSVGElement>>> = {
 };
 
 export function Home() {
-  const { mode, setMode, go } = useStore();
+  const { mode, setMode, go, setDirectorIdea } = useStore();
   const [prompt, setPrompt] = useState("");
 
   return (
@@ -61,7 +61,7 @@ export function Home() {
           </div>
           <Button
             variant="primary"
-            onClick={() => go(mode === "Director" ? "director" : "director")}
+            onClick={() => { setDirectorIdea(prompt); go("director"); }}
           >
             Direct it →
           </Button>
@@ -70,7 +70,7 @@ export function Home() {
 
       <div className="suggestion-row">
         {SUGGESTIONS.map((s) => (
-          <Chip key={s} onClick={() => { setPrompt(s); go("director"); }}>{s}</Chip>
+          <Chip key={s} onClick={() => { setPrompt(s); setDirectorIdea(s); go("director"); }}>{s}</Chip>
         ))}
       </div>
 

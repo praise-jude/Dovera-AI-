@@ -98,7 +98,7 @@ export function ScoreRing({ score }: { score: number }) {
 
 export function CreditPill({ credits, onClick }: { credits: string; onClick?: () => void }) {
   return (
-    <button className="credit-pill" onClick={onClick} aria-label="Billing and subscription">
+    <button className="credit-pill" onClick={onClick} aria-label="Credits">
       <span className="credit-dot" />
       <span className="mono">{credits}</span>
     </button>

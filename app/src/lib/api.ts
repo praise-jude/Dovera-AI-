@@ -314,32 +314,20 @@ export async function listProviders(): Promise<ProviderInfo[]> {
   return providers;
 }
 
-export async function getMe(): Promise<{ credits: number }> {
+export async function getMe(): Promise<{ credits: number; isOwner?: boolean; email?: string }> {
   return request("/auth/me");
 }
 
-export interface BillingStatus {
-  plan: "FREE" | "PREMIUM";
-  subscriptionStatus: "NONE" | "ACTIVE" | "PAST_DUE" | "CANCELLED";
-  planRenewsAt: string | null;
-  amountKobo: number;
-  currency: string;
+// Credit packs paid with Korapay (the royalmancloud.com payment account).
+export interface CreditPack { id: string; name: string; credits: number; naira: number; note: string }
+export async function getPacks(): Promise<{ packs: CreditPack[]; credits: number; ready: boolean }> {
+  return request("/billing/packs");
 }
-
-export async function getBillingStatus(): Promise<BillingStatus> {
-  return request("/billing/status");
+export async function buyCredits(packId: string): Promise<{ checkoutUrl: string; reference: string }> {
+  return request("/billing/buy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ packId }) });
 }
-
-export async function subscribe(): Promise<{ authorizationUrl: string; reference: string }> {
-  return request("/billing/subscribe", { method: "POST" });
-}
-
-export async function verifyPayment(reference: string): Promise<{ status: string }> {
+export async function verifyPayment(reference: string): Promise<{ status: string; creditsAdded: number; credits: number }> {
   return request(`/billing/verify/${encodeURIComponent(reference)}`);
-}
-
-export async function cancelSubscription(): Promise<void> {
-  await request("/billing/cancel", { method: "POST" });
 }
 
 export interface Account {
@@ -386,4 +374,32 @@ export function logout(): void {
     // ignore
   }
   resetAuthCache();
+}
+
+// ---------- VIDORA Director: one idea → real AI scenes → one advert ----------
+export interface DirectorScene { shot: string; caption: string; voice: string }
+export interface PlatformPosts {
+  youtube: { title: string; description: string; tags: string[] };
+  tiktok: { caption: string; hashtags: string[] };
+  instagram: { caption: string; hashtags: string[] };
+  facebook: { caption: string };
+}
+export interface DirectorPlan { title: string; scenes: DirectorScene[]; posts: PlatformPosts; by: "gemini" | "built-in" }
+export interface DirectorPlanResponse { plan: DirectorPlan; ready: boolean; credits: number; prices: Record<AiVideoResolution, number>; sceneSeconds: number; maxScenes: number }
+
+export async function planDirector(idea: string, seconds: number, ratio: TextToVideoRatio): Promise<DirectorPlanResponse> {
+  return request("/director/plan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idea, seconds, ratio }) });
+}
+
+export interface DirectorRenderInput {
+  idea: string;
+  title: string;
+  scenes: DirectorScene[];
+  ratio: TextToVideoRatio;
+  resolution: AiVideoResolution;
+  endCard?: { text: string; sub?: string; brandImage?: string };
+  posts?: PlatformPosts;
+}
+export async function renderDirector(input: DirectorRenderInput): Promise<{ job: JobRecord; projectId: string; creditsEstimated: number }> {
+  return request("/director/render", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
 }

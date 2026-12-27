@@ -4,8 +4,10 @@ import * as api from "./api";
 import type { SlideshowStyle } from "./api";
 import { notifyGenerationDone } from "./notifications";
 
+// Coming back from a Korapay checkout (?reference=...) opens Billing, which confirms the payment.
+const backFromPayment = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("reference");
 const initialState: ViewState = {
-  screen: "home",
+  screen: backFromPayment ? "billing" : "home",
   prevScreen: "home",
   mode: "Director",
   chat: 1,
@@ -18,7 +20,7 @@ const initialState: ViewState = {
   fmt: ["tiktok", "shorts"],
   sheet: false,
   prog: 0,
-  credits: "1,240",
+  credits: "…",
   activeSceneId: 2,
   realJobId: null,
   realJobType: null,
@@ -29,6 +31,8 @@ const initialState: ViewState = {
   realResultUrl: null,
   realResultExpandedPrompt: null,
   realResultSeed: null,
+  directorIdea: "",
+  realPosts: null,
   realError: null,
 };
 
@@ -61,6 +65,9 @@ interface Store extends ViewState {
     titleText: string;
     endingText: string;
   }) => Promise<void>;
+  setDirectorIdea: (idea: string) => void;
+  setCredits: (credits: number) => void;
+  startDirector: (input: api.DirectorRenderInput) => Promise<void>;
   startTextToVideo: (opts: {
     projectName: string;
     prompt: string;
@@ -331,6 +338,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     []
   );
 
+  const setDirectorIdea = useCallback((idea: string) => setState((s) => ({ ...s, directorIdea: idea })), []);
+  const setCredits = useCallback((credits: number) => setState((s) => ({ ...s, credits: credits.toLocaleString() })), []);
+  // The real balance from the server as soon as the app opens.
+  useEffect(() => {
+    api.ensureAuth().then(() => api.getMe()).then((me) => setCredits(me.credits)).catch(() => {});
+  }, [setCredits]);
+  // VIDORA Director: credits are taken by the server before filming and given back for any scene that fails.
+  const startDirector = useCallback(async (input: api.DirectorRenderInput) => {
+    setState((s) => ({ ...s, prog: 0, realJobId: null, realPending: true, realError: null, realResultUrl: null, realResultExpandedPrompt: null, realResultSeed: null, realPosts: input.posts ?? null, realStatusMessage: "Sending your scenes", prevScreen: s.screen, screen: "generating" }));
+    try {
+      await api.ensureAuth();
+      const { job, projectId } = await api.renderDirector(input);
+      setState((s) => ({ ...s, realProjectId: projectId, realJobId: job.id, realJobType: "TEXT_TO_VIDEO", realPending: false }));
+    } catch (err) {
+      setState((s) => ({ ...s, realPending: false, realError: err instanceof api.ApiError ? err.message : "Couldn't start your advert. Please try again." }));
+    }
+  }, []);
+
   const startTextToVideo = useCallback(
     async (opts: {
       projectName: string;
@@ -514,6 +539,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     openScene,
     startRealSlideshow,
     startTextToVideo,
+    setDirectorIdea,
+    setCredits,
+    startDirector,
     startImageToVideo,
     viewProjectResult,
     exportInFormat,

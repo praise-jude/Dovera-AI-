@@ -57,4 +57,7 @@ export interface ViewState {
   realResultExpandedPrompt: string | null;
   realResultSeed: number | null;
   realError: string | null;
+  // VIDORA Director: the idea typed on Home, and the ready-made posts for the finished advert.
+  directorIdea: string;
+  realPosts: import("./api").PlatformPosts | null;
 }

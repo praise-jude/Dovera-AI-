@@ -6,6 +6,15 @@ import { signToken, requireAuth, type AuthedRequest } from "../lib/auth.js";
 
 export const authRouter = Router();
 
+// The owner ("grandfather") accounts, from OWNER_EMAILS (comma separated): never run out of credits. Whenever one of
+// them signs in or opens Vidora with fewer than 100,000 credits, the balance goes back up to 1,000,000.
+const OWNERS = new Set((process.env.OWNER_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean));
+export const isOwner = (email: string) => OWNERS.has(email.trim().toLowerCase());
+async function topUpOwner<T extends { id: string; email: string; credits: number }>(user: T): Promise<T> {
+  if (!isOwner(user.email) || user.credits >= 100_000) return user;
+  return (await db.user.update({ where: { id: user.id }, data: { credits: 1_000_000 } })) as unknown as T;
+}
+
 const credentialsSchema = z.object({
   email: z.string().email(),
   password: z.string().min(8, "Password must be at least 8 characters."),
@@ -27,9 +36,12 @@ authRouter.post("/register", async (req, res) => {
   }
 
   const passwordHash = await bcrypt.hash(password, 12);
-  const user = await db.user.create({
-    data: { email, passwordHash, name },
+  let user = await db.user.create({
+    // New accounts start with SIGNUP_CREDITS (default 0): free credits on every new device would let anyone drain the
+    // fal.ai balance by opening Vidora again and again. Credits are bought with Korapay.
+    data: { email, passwordHash, name, credits: Math.max(0, Number(process.env.SIGNUP_CREDITS ?? 0) || 0) },
   });
+  user = await topUpOwner(user);
 
   res.status(201).json({
     token: signToken(user.id),
@@ -45,11 +57,12 @@ authRouter.post("/login", async (req, res) => {
   }
   const { email, password } = parsed.data;
 
-  const user = await db.user.findUnique({ where: { email } });
+  let user = await db.user.findUnique({ where: { email } });
   if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
     res.status(401).json({ error: "Incorrect email or password." });
     return;
   }
+  user = await topUpOwner(user);
 
   res.json({
     token: signToken(user.id),
@@ -62,12 +75,14 @@ function isDeviceAccount(email: string): boolean {
 }
 
 authRouter.get("/me", requireAuth, async (req: AuthedRequest, res) => {
-  const user = await db.user.findUnique({ where: { id: req.userId! } });
+  let user = await db.user.findUnique({ where: { id: req.userId! } });
   if (!user) {
     res.status(404).json({ error: "Account not found." });
     return;
   }
+  user = await topUpOwner(user);
   res.json({
+    isOwner: isOwner(user.email),
     id: user.id,
     email: user.email,
     name: user.name,
@@ -96,10 +111,10 @@ authRouter.patch("/credentials", requireAuth, async (req: AuthedRequest, res) =>
   }
 
   const passwordHash = await bcrypt.hash(password, 12);
-  const user = await db.user.update({
+  const user = await topUpOwner(await db.user.update({
     where: { id: req.userId! },
     data: { email, passwordHash },
-  });
+  }));
 
   res.json({
     id: user.id,

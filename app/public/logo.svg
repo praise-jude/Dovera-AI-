@@ -1,14 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
   <defs>
-    <linearGradient id="vidora-logo-bg" x1="120" y1="120" x2="900" y2="900" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#6D5EF0" />
-      <stop offset="1" stop-color="#3B82F6" />
+    <linearGradient id="vbg" x1="0" y1="0" x2="1024" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1A1D24"/>
+      <stop offset="1" stop-color="#0A0B0D"/>
+    </linearGradient>
+    <radialGradient id="vglow" cx="300" cy="230" r="620" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#00D5A0" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#00D5A0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="vmark" x1="236" y1="262" x2="788" y2="800" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3DF2C4"/>
+      <stop offset=".55" stop-color="#00D5A0"/>
+      <stop offset="1" stop-color="#0096E0"/>
     </linearGradient>
   </defs>
-  <rect x="16" y="16" width="992" height="992" rx="220" fill="url(#vidora-logo-bg)" />
-  <path d="M338 289 L714 512 L338 735 Z" fill="#FFFFFF" />
-  <path
-    d="M796 154 L826 244 L916 274 L826 304 L796 394 L766 304 L676 274 L766 244 Z"
-    fill="#FBA83C"
-  />
+  <rect x="16" y="16" width="992" height="992" rx="228" fill="url(#vbg)"/>
+  <rect x="16" y="16" width="992" height="992" rx="228" fill="url(#vglow)"/>
+  <rect x="17.5" y="17.5" width="989" height="989" rx="226.5" stroke="#FFFFFF" stroke-opacity=".08" stroke-width="3"/>
+  <path d="M226 262 H398 L512 590 L626 262 H798 L590 800 H434 Z" fill="url(#vmark)"/>
+  <path d="M472 336 V462 L566 399 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="18" stroke-linejoin="round"/>
+  <path d="M806 150 L826 208 L884 228 L826 248 L806 306 L786 248 L728 228 L786 208 Z" fill="#FFFFFF" fill-opacity=".9"/>
 </svg>

@@ -1,197 +1,135 @@
 import { Router } from "express";
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { db } from "../db.js";
 import { requireAuth, type AuthedRequest } from "../lib/auth.js";
-import * as paystack from "../lib/paystack.js";
+import { initializeCharge, isKorapayConfigured, verifyCharge, verifyWebhook } from "../lib/korapay.js";
 
-const PLAN_CODE = process.env.PAYSTACK_PLAN_CODE;
-const AMOUNT_KOBO = 10_000 * 100; // Premium: NGN 10,000/month
-const CURRENCY = "NGN";
+// Credits are bought in packs with Korapay (the royalmancloud.com merchant account). No subscriptions.
+// One credit pays for 0.2 s of 480p AI video (a 5-second scene is 25 credits at 480p, 50 at 720p, 75 at 1080p);
+// fal.ai costs about $0.01 a credit, so these prices leave room for failed tries and Korapay's fee.
+// The packs can be changed without code: VIDORA_PACKS='[{"id":"starter","credits":100,"naira":3000}, ...]'.
+export interface Pack { id: string; name: string; credits: number; naira: number; note: string }
+const DEFAULT_PACKS: Pack[] = [
+  { id: "starter", name: "Starter", credits: 100, naira: 3000, note: "4 scenes · a 20-second video" },
+  { id: "creator", name: "Creator", credits: 300, naira: 8500, note: "12 scenes · a 60-second video" },
+  { id: "business", name: "Business", credits: 1000, naira: 27000, note: "40 scenes · about 3 minutes of video" },
+  { id: "agency", name: "Agency", credits: 3000, naira: 75000, note: "120 scenes · about 10 minutes of video" },
+];
+function packs(): Pack[] {
+  try {
+    const raw = JSON.parse(process.env.VIDORA_PACKS ?? "null");
+    if (Array.isArray(raw) && raw.length) {
+      return raw
+        .map((p: any) => ({ id: String(p.id), name: String(p.name ?? p.id), credits: Math.floor(Number(p.credits)), naira: Math.floor(Number(p.naira)), note: String(p.note ?? "") }))
+        .filter((p) => /^[a-z0-9-]{1,30}$/.test(p.id) && p.credits > 0 && p.naira >= 100);
+    }
+  } catch { /* bad setting: use the defaults */ }
+  return DEFAULT_PACKS;
+}
 
-const FRONTEND_ORIGIN = process.env.CORS_ORIGIN?.split(",")[0] || "https://dovera-ai-production.up.railway.app";
+const PUBLIC_URL = (process.env.PUBLIC_URL || process.env.CORS_ORIGIN?.split(",")[0] || "https://vidora.royalmancloud.com").replace(/\/$/, "");
+
+// Gives the credits for a reference once, after Korapay itself says it was paid the right amount. Safe to call any
+// number of times (the browser's return, the webhook, a refresh): only the first successful call adds credits.
+export async function settlePayment(reference: string): Promise<{ status: string; credits?: number }> {
+  const pay = await db.payment.findUnique({ where: { reference } });
+  if (!pay) return { status: "unknown" };
+  if (pay.status === "success") return { status: "success" };
+  const v = await verifyCharge(reference);
+  if (!v.paid) {
+    const next = v.status === "failed" ? "failed" : "pending";
+    if (next !== pay.status) await db.payment.update({ where: { reference }, data: { status: next } });
+    return { status: next };
+  }
+  const stored = (pay.raw ?? {}) as { credits?: number; pack?: string };
+  if (v.amountKobo !== pay.amountKobo || (v.currency && v.currency !== "NGN") || !stored.credits) {
+    await db.payment.update({ where: { reference }, data: { status: "amount_mismatch", raw: { ...stored, verified: v.raw } } });
+    console.error(`[billing] ${reference}: paid amount doesn't match the order`);
+    return { status: "failed" };
+  }
+  const credits = stored.credits;
+  const given = await db.$transaction(async (tx) => {
+    const r = await tx.payment.updateMany({ where: { reference, status: { not: "success" } }, data: { status: "success", raw: { ...stored, verified: v.raw } } });
+    if (r.count !== 1) return false;
+    await tx.user.update({ where: { id: pay.userId }, data: { credits: { increment: credits } } });
+    return true;
+  });
+  return given ? { status: "success", credits } : { status: "success" };
+}
+
+// Korapay calls this when a charge changes. Signature first; then the charge is checked with Korapay directly.
+export const korapayWebhookRouter = Router();
+korapayWebhookRouter.post("/", async (req, res) => {
+  if (!verifyWebhook(req.header("x-korapay-signature"), req.body)) {
+    res.status(401).json({ error: "Invalid signature." });
+    return;
+  }
+  const reference = String(req.body?.data?.reference ?? "");
+  if (!reference.startsWith("vidora_") || req.body?.event !== "charge.success") {
+    res.json({ received: true });
+    return;
+  }
+  try {
+    const r = await settlePayment(reference);
+    // Not confirmed yet: a non-2xx makes Korapay try again later.
+    if (r.status === "pending") { res.status(503).json({ retry: true }); return; }
+    res.json({ received: true });
+  } catch (err) {
+    console.error("[billing] webhook:", err);
+    res.status(503).json({ retry: true });
+  }
+});
 
 export const billingRouter = Router();
 billingRouter.use(requireAuth);
 
-billingRouter.get("/status", async (req: AuthedRequest, res) => {
+billingRouter.get("/packs", async (req: AuthedRequest, res) => {
   const user = await db.user.findUniqueOrThrow({ where: { id: req.userId! } });
-  res.json({
-    plan: user.plan,
-    subscriptionStatus: user.subscriptionStatus,
-    planRenewsAt: user.planRenewsAt,
-    amountKobo: AMOUNT_KOBO,
-    currency: CURRENCY,
-  });
+  res.json({ packs: packs(), credits: user.credits, ready: isKorapayConfigured() });
 });
 
-billingRouter.post("/subscribe", async (req: AuthedRequest, res) => {
-  if (!PLAN_CODE) {
-    res.status(503).json({ error: "Subscriptions aren't configured yet. Please try again shortly." });
-    return;
-  }
+billingRouter.post("/buy", async (req: AuthedRequest, res) => {
+  const body = z.object({ packId: z.string().max(30) }).safeParse(req.body);
+  const pack = body.success ? packs().find((p) => p.id === body.data.packId) : undefined;
+  if (!pack) { res.status(400).json({ error: "Choose a credit pack." }); return; }
+  if (!isKorapayConfigured()) { res.status(503).json({ error: "Payments are being switched on. Please try again shortly." }); return; }
   const user = await db.user.findUniqueOrThrow({ where: { id: req.userId! } });
-  if (user.subscriptionStatus === "ACTIVE") {
-    res.status(409).json({ error: "You already have an active Premium subscription." });
-    return;
-  }
-
-  const reference = `vidora_${randomUUID()}`;
+  // Device accounts have a made-up address; Korapay only needs one for the receipt.
+  const email = user.email.endsWith("@vidora.local") ? "info@royalmancloud.com" : user.email;
+  const reference = `vidora_${randomUUID().replace(/-/g, "")}`;
+  const amountKobo = pack.naira * 100;
+  await db.payment.create({ data: { userId: user.id, reference, amountKobo, currency: "NGN", status: "pending", purpose: "credits", raw: { pack: pack.id, credits: pack.credits } } });
   try {
-    const init = await paystack.initializeTransaction({
-      email: user.email,
-      amountKobo: AMOUNT_KOBO,
-      planCode: PLAN_CODE,
-      reference,
-      callbackUrl: FRONTEND_ORIGIN,
-      metadata: { userId: user.id },
+    const { checkoutUrl } = await initializeCharge({
+      amountKobo, reference, email,
+      redirectUrl: `${PUBLIC_URL}/?reference=${reference}`,
+      notificationUrl: `${PUBLIC_URL}/api/billing/korapay-webhook`,
+      description: `VIDORA AI: ${pack.credits} credits`,
     });
-
-    await db.payment.create({
-      data: {
-        userId: user.id,
-        reference,
-        amountKobo: AMOUNT_KOBO,
-        currency: CURRENCY,
-        status: "pending",
-      },
-    });
-
-    res.status(201).json({ authorizationUrl: init.authorization_url, reference });
-  } catch {
-    res.status(502).json({ error: "Couldn't start checkout. Please try again." });
+    res.status(201).json({ checkoutUrl, reference });
+  } catch (err) {
+    console.error("[billing] start checkout:", err);
+    await db.payment.update({ where: { reference }, data: { status: "failed" } }).catch(() => {});
+    res.status(502).json({ error: "Couldn't start the payment. Please try again." });
   }
 });
 
 billingRouter.get("/verify/:reference", async (req: AuthedRequest, res) => {
-  const reference = req.params.reference as string;
-  const payment = await db.payment.findFirst({ where: { reference, userId: req.userId! } });
-  if (!payment) {
-    res.status(404).json({ error: "Payment not found." });
-    return;
-  }
-
-  if (payment.status === "success") {
-    res.json({ status: "success" });
-    return;
-  }
-
+  const reference = String(req.params.reference);
+  const pay = await db.payment.findFirst({ where: { reference, userId: req.userId! } });
+  if (!pay) { res.status(404).json({ error: "Payment not found." }); return; }
   try {
-    const result = await paystack.verifyTransaction(reference);
-    if (result.status === "success") {
-      await applySuccessfulPayment(req.userId!, reference, result);
-      res.json({ status: "success" });
-    } else {
-      await db.payment.update({ where: { reference }, data: { status: result.status } });
-      res.json({ status: result.status });
-    }
-  } catch {
-    res.status(502).json({ error: "Couldn't verify payment right now. Please try again." });
+    const r = await settlePayment(reference);
+    const user = await db.user.findUniqueOrThrow({ where: { id: req.userId! } });
+    res.json({ status: r.status, creditsAdded: (pay.raw as { credits?: number } | null)?.credits ?? 0, credits: user.credits });
+  } catch (err) {
+    console.error("[billing] verify:", err);
+    res.status(502).json({ error: "Couldn't check the payment right now. Please try again in a minute." });
   }
 });
 
-billingRouter.post("/cancel", async (req: AuthedRequest, res) => {
-  const user = await db.user.findUniqueOrThrow({ where: { id: req.userId! } });
-  if (!user.subscriptionCode || !user.subscriptionEmailToken) {
-    res.status(400).json({ error: "No active subscription to cancel." });
-    return;
-  }
-  try {
-    await paystack.disableSubscription(user.subscriptionCode, user.subscriptionEmailToken);
-    await db.user.update({
-      where: { id: user.id },
-      data: { subscriptionStatus: "CANCELLED" },
-    });
-    res.json({ ok: true });
-  } catch {
-    res.status(502).json({ error: "Couldn't cancel your subscription right now. Please try again." });
-  }
+billingRouter.get("/history", async (req: AuthedRequest, res) => {
+  const rows = await db.payment.findMany({ where: { userId: req.userId!, purpose: "credits", status: "success" }, orderBy: { createdAt: "desc" }, take: 20 });
+  res.json({ payments: rows.map((p) => ({ reference: p.reference, naira: p.amountKobo / 100, credits: (p.raw as { credits?: number } | null)?.credits ?? 0, at: p.createdAt })) });
 });
-
-async function applySuccessfulPayment(userId: string, reference: string, result: paystack.VerifyResult) {
-  await db.$transaction([
-    db.payment.update({
-      where: { reference },
-      data: { status: "success", raw: result as unknown as object },
-    }),
-    db.user.update({
-      where: { id: userId },
-      data: { plan: "PREMIUM", subscriptionStatus: "ACTIVE" },
-    }),
-  ]);
-}
-
-// --- Webhook (public, signature-verified — mounted separately with a raw body parser) ---
-
-export async function handlePaystackWebhook(rawBody: Buffer, event: { event: string; data: any }) {
-  switch (event.event) {
-    case "charge.success": {
-      const userId = event.data?.metadata?.userId as string | undefined;
-      const reference = event.data?.reference as string | undefined;
-      if (userId && reference) {
-        const existing = await db.payment.findUnique({ where: { reference } });
-        if (existing && existing.status !== "success") {
-          await applySuccessfulPayment(userId, reference, event.data);
-        } else if (!existing) {
-          // Recurring charge (not the initial checkout we recorded) — log it.
-          await db.payment.create({
-            data: {
-              userId,
-              reference,
-              amountKobo: event.data.amount ?? AMOUNT_KOBO,
-              currency: event.data.currency ?? CURRENCY,
-              status: "success",
-              purpose: "renewal",
-              raw: event.data,
-            },
-          });
-          await db.user.update({ where: { id: userId }, data: { plan: "PREMIUM", subscriptionStatus: "ACTIVE" } });
-        }
-      }
-      break;
-    }
-    case "subscription.create": {
-      const email = event.data?.customer?.email as string | undefined;
-      if (email) {
-        const user = await db.user.findUnique({ where: { email } });
-        if (user) {
-          await db.user.update({
-            where: { id: user.id },
-            data: {
-              subscriptionCode: event.data.subscription_code,
-              subscriptionEmailToken: event.data.email_token,
-              subscriptionStatus: "ACTIVE",
-              plan: "PREMIUM",
-              planRenewsAt: event.data.next_payment_date ? new Date(event.data.next_payment_date) : null,
-            },
-          });
-        }
-      }
-      break;
-    }
-    case "subscription.disable": {
-      const email = event.data?.customer?.email as string | undefined;
-      if (email) {
-        const user = await db.user.findUnique({ where: { email } });
-        if (user) {
-          await db.user.update({
-            where: { id: user.id },
-            data: { subscriptionStatus: "CANCELLED", plan: "FREE" },
-          });
-        }
-      }
-      break;
-    }
-    case "invoice.payment_failed": {
-      const email = event.data?.customer?.email as string | undefined;
-      if (email) {
-        const user = await db.user.findUnique({ where: { email } });
-        if (user) {
-          await db.user.update({ where: { id: user.id }, data: { subscriptionStatus: "PAST_DUE" } });
-        }
-      }
-      break;
-    }
-    default:
-      break;
-  }
-}

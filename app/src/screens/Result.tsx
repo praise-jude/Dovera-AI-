@@ -21,6 +21,37 @@ const EXPORT_FORMATS: { id: "9:16" | "16:9" | "1:1"; label: string }[] = [
   { id: "1:1", label: "1:1" },
 ];
 
+// Ready-to-paste text for each platform, written by the Director with the scenes. Download the video, then paste these.
+function ReadyPosts({ posts }: { posts: import("../lib/api").PlatformPosts }) {
+  const [copied, setCopied] = useState("");
+  const tags = (t: string[]) => t.map((h) => (h.startsWith("#") ? h : "#" + h)).join(" ");
+  const items = [
+    { id: "youtube", name: "YouTube", text: posts.youtube.title + "\n\n" + posts.youtube.description + (posts.youtube.tags.length ? "\n\nTags: " + posts.youtube.tags.join(", ") : "") },
+    { id: "tiktok", name: "TikTok", text: posts.tiktok.caption + (posts.tiktok.hashtags.length ? "\n\n" + tags(posts.tiktok.hashtags) : "") },
+    { id: "instagram", name: "Instagram", text: posts.instagram.caption + (posts.instagram.hashtags.length ? "\n\n" + tags(posts.instagram.hashtags) : "") },
+    { id: "facebook", name: "Facebook", text: posts.facebook.caption },
+  ].filter((p) => p.text.trim());
+  const copy = (id: string, text: string) => {
+    navigator.clipboard?.writeText(text).then(() => { setCopied(id); setTimeout(() => setCopied(""), 1500); }, () => undefined);
+  };
+  return (
+    <div className="plan-card" style={{ margin: "12px 0" }}>
+      <div className="plan-card-header"><span>Ready posts</span><span className="mono plan-badge">COPY &amp; PASTE</span></div>
+      <div className="plan-rows">
+        {items.map((p) => (
+          <div key={p.id} className="plan-row" style={{ alignItems: "flex-start" }}>
+            <div className="plan-row-body" style={{ flex: 1 }}>
+              <div className="plan-row-name">{p.name}</div>
+              <div className="plan-row-desc" style={{ whiteSpace: "pre-wrap" }}>{p.text}</div>
+            </div>
+            <button className="plan-row-edit" onClick={() => copy(p.id, p.text)}>{copied === p.id ? "copied" : "copy"}</button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function Result() {
   const {
     go,
@@ -30,6 +61,7 @@ export function Result() {
     realJobType,
     realResultExpandedPrompt,
     realResultSeed,
+    realPosts,
     exportInFormat,
     startEditProject,
   } = useStore();
@@ -75,6 +107,8 @@ export function Result() {
           ↓ Download video
         </a>
       )}
+
+      {realResultUrl && realPosts && <ReadyPosts posts={realPosts} />}
 
       {realResultUrl ? (
         <div className="result-header">

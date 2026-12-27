@@ -74,7 +74,7 @@ const POLL_INTERVAL_MS = 4000;
 // maxDuration) together if upgrading past Hobby.
 const MAX_WAIT_MS = 260 * 1000;
 
-class UserFacingError extends Error {}
+export class UserFacingError extends Error {}
 
 function toRunwayRatio(ratio: "9:16" | "16:9" | "1:1"): RunwayRatio {
   return ratio === "9:16" ? "720:1280" : ratio === "16:9" ? "1280:720" : "960:960";
@@ -93,14 +93,14 @@ function toFalDuration(duration: number): FalDuration {
   return duration <= 7 ? 5 : 10;
 }
 
-interface GenerationResult {
+export interface GenerationResult {
   videoUrl: string;
   actualDuration: number;
   actualPrompt?: string;
   actualSeed?: number;
 }
 
-async function generateViaFal(
+export async function generateViaFal(
   jobId: string,
   kind: "text" | "image",
   opts: { prompt: string; negativePrompt?: string; ratio?: "9:16" | "16:9" | "1:1"; imageUrl?: string; duration: number; resolution: FalResolution; seed?: number }

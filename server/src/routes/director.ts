@@ -1,0 +1,72 @@
+import { Router } from "express";
+import { z } from "zod";
+import { waitUntil } from "@vercel/functions";
+import { db } from "../db.js";
+import { requireAuth, type AuthedRequest } from "../lib/auth.js";
+import { falCreditMultiplierFor, isFalConfigured } from "../lib/fal.js";
+import { planVideo, scenesFor, SCENE_SECONDS } from "../lib/planner.js";
+import { runDirectorJob, type DirectorParams } from "../worker/director.js";
+
+// VIDORA Director: paste an idea → a shot list (POST /director/plan, free) → edit it → a real advert made of AI
+// video clips (POST /director/render, paid in credits, shown before anything is charged).
+export const directorRouter = Router();
+directorRouter.use(requireAuth);
+
+// Same rate as a single AI clip (5 credits a second at 480p; 720p ×2, 1080p ×3), so prices stay consistent.
+const CREDITS_PER_SECOND = 5;
+const creditsPerScene = (resolution: "480p" | "720p" | "1080p") => SCENE_SECONDS * CREDITS_PER_SECOND * falCreditMultiplierFor(resolution);
+
+const planSchema = z.object({
+  idea: z.string().trim().min(5, "Describe your video in a sentence or two.").max(2000),
+  seconds: z.number().int().min(5).max(60).default(10),
+  ratio: z.enum(["9:16", "16:9", "1:1"]).default("9:16"),
+});
+
+directorRouter.post("/plan", async (req: AuthedRequest, res) => {
+  const b = planSchema.safeParse(req.body ?? {});
+  if (!b.success) { res.status(400).json({ error: b.error.issues[0]?.message ?? "Describe your video." }); return; }
+  const plan = await planVideo(b.data.idea, b.data.seconds, { ratio: b.data.ratio });
+  const user = await db.user.findUniqueOrThrow({ where: { id: req.userId! } });
+  res.json({ plan, ready: isFalConfigured(), credits: user.credits, prices: { "480p": creditsPerScene("480p"), "720p": creditsPerScene("720p"), "1080p": creditsPerScene("1080p") }, sceneSeconds: SCENE_SECONDS, maxScenes: scenesFor(60) });
+});
+
+const sceneSchema = z.object({ shot: z.string().trim().min(10).max(900), caption: z.string().trim().max(60).default(""), voice: z.string().trim().max(160).default("") });
+const renderSchema = z.object({
+  projectId: z.string().optional(),
+  idea: z.string().trim().max(2000).default(""),
+  title: z.string().trim().min(1).max(100).default("My advert"),
+  scenes: z.array(sceneSchema).min(1).max(12),
+  ratio: z.enum(["9:16", "16:9", "1:1"]).default("9:16"),
+  resolution: z.enum(["480p", "720p", "1080p"]).default("480p"),
+  endCard: z.object({ text: z.string().trim().min(1).max(60), sub: z.string().trim().max(80).optional(), brandImage: z.string().regex(/^[a-z-]{2,30}$/).optional() }).optional(),
+  musicAssetId: z.string().optional(),
+  posts: z.any().optional(),
+});
+
+directorRouter.post("/render", async (req: AuthedRequest, res) => {
+  const b = renderSchema.safeParse(req.body ?? {});
+  if (!b.success) { res.status(400).json({ error: b.error.issues[0]?.message ?? "Check your scenes." }); return; }
+  if (!isFalConfigured()) { res.status(503).json({ error: "Real AI video isn't switched on yet. Please try again shortly." }); return; }
+  const d = b.data;
+  const perScene = creditsPerScene(d.resolution);
+  const estimate = d.scenes.length * perScene;
+  let project = d.projectId ? await db.project.findFirst({ where: { id: d.projectId, userId: req.userId! } }) : null;
+  if (d.projectId && !project) { res.status(404).json({ error: "Project not found." }); return; }
+  // Credits are taken now (so two adverts at once can't spend the same credits) and given back for any scene that fails.
+  const took = await db.user.updateMany({ where: { id: req.userId!, credits: { gte: estimate } }, data: { credits: { decrement: estimate } } });
+  if (took.count !== 1) {
+    const user = await db.user.findUniqueOrThrow({ where: { id: req.userId! } });
+    res.status(402).json({ error: "Not enough credits for this advert.", creditsRequired: estimate, creditsAvailable: user.credits });
+    return;
+  }
+  try {
+    project ??= await db.project.create({ data: { userId: req.userId!, name: d.title } });
+    const params: DirectorParams = { director: true, idea: d.idea, title: d.title, scenes: d.scenes, ratio: d.ratio, resolution: d.resolution, endCard: d.endCard, musicAssetId: d.musicAssetId, posts: d.posts, creditsPerScene: perScene };
+    const job = await db.job.create({ data: { projectId: project.id, type: "TEXT_TO_VIDEO", provider: "fal", status: "QUEUED", statusMessage: "Waiting to start", params: params as object, creditsEstimated: estimate } });
+    waitUntil(runDirectorJob(job.id));
+    res.status(202).json({ job, projectId: project.id, creditsEstimated: estimate });
+  } catch (err) {
+    await db.user.update({ where: { id: req.userId! }, data: { credits: { increment: estimate } } }).catch(() => {});
+    throw err;
+  }
+});
