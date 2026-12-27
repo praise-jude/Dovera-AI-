@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { BrandKitPicker } from "../components/BrandKit";
 import { useStore } from "../lib/store";
 import { Button, Chip } from "../components/ui";
 import * as api from "../lib/api";
@@ -83,6 +84,12 @@ export function Director() {
     } catch (x) { setPhotoErr(x instanceof api.ApiError ? x.message : "Couldn't upload that photo. Please try again."); }
     finally { setUploading(false); }
   };
+  // Brand kit: loaded once; on by default when the customer has one.
+  const [kit, setKit] = useState<api.BrandKit | null | undefined>(undefined);
+  const [useBrand, setUseBrand] = useState(false);
+  useEffect(() => {
+    api.ensureAuth().then(() => api.getBrand()).then((k) => { setKit(k); setUseBrand(!!k); }, () => setKit(null));
+  }, []);
   const [mine, setMine] = useState<api.UploadedAsset[] | null>(null);
   const openMusic = () => {
     setShowMusic(!showMusic);
@@ -96,8 +103,9 @@ export function Director() {
       await api.ensureAuth();
       const r = await api.planDirector(idea.trim(), seconds, ratio);
       setRes(r); setScenes(r.plan.scenes); setTitle(r.plan.title);
-      setEndText(/([a-z0-9-]+\.)+(com|ng|net|org|io|africa)(\.ng)?/i.exec(idea)?.[0] ?? "");
-      setEndSub("");
+      const site = /([a-z0-9-]+\.)+(com|ng|net|org|io|africa)(\.ng)?/i.exec(idea)?.[0] ?? "";
+      setEndText(useBrand && kit ? kit.website || kit.name || site : site);
+      setEndSub(useBrand && kit ? kit.tagline : "");
     } catch (x) {
       setErr(x instanceof api.ApiError ? x.message : "Couldn't plan that. Please try again.");
     } finally { setBusy(false); }
@@ -119,7 +127,8 @@ export function Director() {
     startDirector({
       idea, title: title.trim() || "My advert", scenes: scenes.map((s) => ({ ...s, presenter: isPresenter(s) || undefined })), ratio,
       ...(presenting && photo ? { presenterAssetId: photo.id, presenterConsent: consent } : {}), resolution: quality, posts: res.plan.posts, ...(music ? { musicAssetId: music.id } : {}), ...(voice ? { voice } : {}),
-      ...(end ? { endCard: { text: end, ...(endSub.trim() ? { sub: endSub.trim() } : {}), ...(/royalman/i.test(end) ? { brandImage: "home" } : {}) } } : {}),
+      ...(end ? { endCard: { text: end, ...(endSub.trim() ? { sub: endSub.trim() } : {}), ...(!useBrand && /royalman/i.test(end) ? { brandImage: "home" } : {}) } } : {}),
+      ...(useBrand && kit ? { useBrand: true } : {}),
     });
   };
 
@@ -192,7 +201,13 @@ export function Director() {
               </div>
             )}
             <div style={{ padding: "10px 14px", display: "grid", gap: 6 }}>
-              <label className="plan-row-desc">End card: your website or call to action, shown for 3 seconds</label>
+              <label className="plan-row-desc">Brand kit: your logo in the corner, captions and end card in your colour (free)</label>
+              <BrandKitPicker kit={kit} use={useBrand} setUse={setUseBrand} onKit={(k) => {
+                setKit(k);
+                if (!endText.trim() || endText === kit?.website) setEndText(k.website || k.name);
+                if (!endSub.trim() || endSub === kit?.tagline) setEndSub(k.tagline);
+              }} />
+              <label className="plan-row-desc" style={{ marginTop: 6 }}>End card: your website or call to action, shown for 3 seconds</label>
               <input style={field} value={endText} maxLength={60} placeholder="e.g. royalmancloud.com" onChange={(e) => setEndText(e.target.value)} aria-label="End card text" />
               <input style={field} value={endSub} maxLength={80} placeholder="Second line (optional), e.g. Hosting · Domains · AI tools"
                 onChange={(e) => setEndSub(e.target.value)} aria-label="End card second line" />

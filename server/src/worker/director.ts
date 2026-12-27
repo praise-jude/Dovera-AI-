@@ -40,6 +40,7 @@ export interface DirectorParams {
   creditsPerScene: number;
   presenterAssetId?: string; // the photo that speaks in scenes marked presenter
   creditsPerPresenterScene?: number;
+  brand?: { color: string; logoAssetId?: string }; // the customer's brand kit, copied in when the advert was ordered
   kept?: KeptScene[]; // every scene of the finished advert, saved so one scene can be re-filmed later
   refilm?: { scene: number; fromJobId: string }; // film only this scene again; the others come from `kept`
 }
@@ -57,34 +58,61 @@ async function setJob(jobId: string, data: Parameters<typeof db.job.update>[0]["
   await db.job.update({ where: { id: jobId }, data });
 }
 
-function caption(textFile: string, w: number, h: number, y: string, size: number) {
-  return `drawtext=fontfile='${filterPath(FONT_PATH)}':textfile='${filterPath(textFile)}':expansion=none:fontcolor=white:fontsize=${size}:` +
-    `box=1:boxcolor=black@0.5:boxborderw=${Math.round(size * 0.45)}:x=(w-text_w)/2:y=${y}`;
+// Caption colours: white on a see-through black box, or the customer's brand colour (dark text on a light colour).
+export interface Look { box: string; text: string }
+const PLAIN: Look = { box: "black@0.5", text: "white" };
+export function brandLook(color: string): Look {
+  const hex = /^#?([0-9a-f]{6})$/i.exec(color)?.[1];
+  if (!hex) return PLAIN;
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const light = 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6;
+  return { box: `0x${hex.toUpperCase()}@0.9`, text: light ? "0x111111" : "white" };
+}
+function caption(textFile: string, w: number, h: number, y: string, size: number, look: Look = PLAIN) {
+  return `drawtext=fontfile='${filterPath(FONT_PATH)}':textfile='${filterPath(textFile)}':expansion=none:fontcolor=${look.text}:fontsize=${size}:` +
+    `box=1:boxcolor=${look.box}:boxborderw=${Math.round(size * 0.45)}:x=(w-text_w)/2:y=${y}`;
 }
 
 // The ffmpeg graph that joins the clips: each one cropped to the format, captioned, then the end card.
 // A caption is sized to fit the width (bold DejaVu is about 0.62 of its size per character, plus the box padding).
 export const fitSize = (chars: number, w: number, base: number) => Math.max(18, Math.min(base, Math.floor((w * 0.86) / (Math.max(1, chars) * 0.62 + 0.9))));
 export type CapFile = { file: string; chars: number } | null;
-export function joinGraph(n: number, sz: { w: number; h: number }, captions: CapFile[], end: { image: boolean; text: CapFile; sub: CapFile } | null) {
+// brand (optional): caption colours; a logo input shown in the top corner of every scene; the end card's background
+// colour and a bigger logo input centred above its text.
+export interface BrandStyle { look: Look; logo?: number; endColor?: string; endLogo?: number }
+export function joinGraph(n: number, sz: { w: number; h: number }, captions: CapFile[], end: { image: boolean; text: CapFile; sub: CapFile } | null, brand?: BrandStyle) {
   const { w, h } = sz;
+  const look = brand?.look ?? PLAIN;
   const size = Math.round(Math.min(w, h) * 0.06);
   const parts: string[] = [];
   const labels: string[] = [];
   for (let i = 0; i < n; i++) {
     const c = captions[i];
-    const cap = c ? `,${caption(c.file, w, h, "h*0.78", fitSize(c.chars, w, size))}` : "";
+    const cap = c ? `,${caption(c.file, w, h, "h*0.78", fitSize(c.chars, w, size), look)}` : "";
     parts.push(`[${i}:v]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,fps=30,trim=duration=${SCENE_SECONDS},setpts=PTS-STARTPTS${cap}[v${i}]`);
     labels.push(`[v${i}]`);
   }
   if (end) {
-    const src = end.image ? `[${n}:v]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,fps=30,boxblur=8:2,eq=brightness=-0.35` : `color=c=0x0A0B0D:s=${w}x${h}:r=30`;
-    const t = end.text ? `,${caption(end.text.file, w, h, "(h-text_h)/2", fitSize(end.text.chars, w, Math.round(size * 1.35)))}` : "";
-    const s = end.sub ? `,${caption(end.sub.file, w, h, "h*0.6", fitSize(end.sub.chars, w, size))}` : "";
-    parts.push(`${src},trim=duration=${END_SECONDS},setpts=PTS-STARTPTS${t}${s}[vend]`);
+    const bg = brand?.endColor && /^#[0-9a-f]{6}$/i.test(brand.endColor) ? `0x${brand.endColor.slice(1)}` : "0x0A0B0D";
+    const src = end.image ? `[${n}:v]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,fps=30,boxblur=8:2,eq=brightness=-0.35` : `color=c=${bg}:s=${w}x${h}:r=30`;
+    // On a brand-colour card the text sits on a dark box so it reads on any colour.
+    const endLook = end.image ? look : PLAIN;
+    const t = end.text ? `,${caption(end.text.file, w, h, "(h-text_h)/2", fitSize(end.text.chars, w, Math.round(size * 1.35)), endLook)}` : "";
+    const s = end.sub ? `,${caption(end.sub.file, w, h, "h*0.6", fitSize(end.sub.chars, w, size), endLook)}` : "";
+    if (brand?.endLogo != null) {
+      parts.push(`${src},trim=duration=${END_SECONDS},setpts=PTS-STARTPTS[endbg]`);
+      parts.push(`[${brand.endLogo}:v]format=rgba,fps=30,trim=duration=${END_SECONDS},setpts=PTS-STARTPTS[endlogo]`);
+      parts.push(`[endbg][endlogo]overlay=(W-w)/2:H*0.42-h:shortest=1${t}${s}[vend]`);
+    } else parts.push(`${src},trim=duration=${END_SECONDS},setpts=PTS-STARTPTS${t}${s}[vend]`);
     labels.push("[vend]");
   }
-  parts.push(`${labels.join("")}concat=n=${labels.length}:v=1:a=0[out]`);
+  if (brand?.logo != null) {
+    // The corner logo is shown on the scenes only (the end card has its own, bigger one).
+    parts.push(`${labels.join("")}concat=n=${labels.length}:v=1:a=0[joined]`);
+    parts.push(`[${brand.logo}:v]format=rgba,colorchannelmixer=aa=0.9[logo]`);
+    const m = Math.round(Math.min(w, h) * 0.035);
+    parts.push(`[joined][logo]overlay=W-w-${m}:${m}:shortest=1:enable='lt(t,${n * SCENE_SECONDS})'[out]`);
+  } else parts.push(`${labels.join("")}concat=n=${labels.length}:v=1:a=0[out]`);
   return parts.join(";");
 }
 
@@ -283,6 +311,22 @@ export async function runDirectorJob(jobId: string): Promise<void> {
       endImage = img && existsSync(img) ? img : null;
       end = { image: !!endImage, text: { file: t, chars: [...p.endCard.text].length }, sub: s ? { file: s, chars: [...p.endCard.sub!].length } : null };
     }
+    // Brand kit: the logo made ready in two sizes (corner and end card), transparent PNG.
+    let logoSmall: string | null = null, logoBig: string | null = null;
+    if (p.brand?.logoAssetId) {
+      try {
+        const a = await db.asset.findFirst({ where: { id: p.brand.logoAssetId, userId, kind: "IMAGE" } });
+        if (a) {
+          const src = join(workDir, "logo-src");
+          await downloadToLocalFile(a.storagePath, src);
+          const short = Math.min(sz.w, sz.h);
+          const fit = (out: string, bw: number, bh: number) => new Promise<void>((res, rej) => ffmpeg(src)
+            .outputOptions(["-vf", `scale=${bw}:${bh}:force_original_aspect_ratio=decrease,format=rgba`, "-frames:v 1"]).output(out).on("end", () => res()).on("error", rej).run());
+          logoSmall = join(workDir, "logo-small.png"); await fit(logoSmall, Math.round(short * 0.17), Math.round(short * 0.11));
+          if (end && !endImage) { logoBig = join(workDir, "logo-big.png"); await fit(logoBig, Math.round(short * 0.42), Math.round(short * 0.24)); }
+        }
+      } catch (err) { logoSmall = logoBig = null; console.error(`[director ${jobId}] logo:`, err); }
+    }
     let music: string | null = null;
     if (p.musicAssetId) {
       const a = await db.asset.findFirst({ where: { id: p.musicAssetId, userId, kind: "AUDIO" } });
@@ -318,7 +362,14 @@ export async function runDirectorJob(jobId: string): Promise<void> {
       // Music loops if it is shorter than the advert (it never shortens the video), then fades out at the end.
       if (music) cmd.input(music).inputOptions(["-stream_loop -1"]);
       for (const v of voiceFiles) cmd.input(v.file);
-      let graph = joinGraph(made.length, sz, capFiles, end);
+      // Logos go last, so every other input keeps its number.
+      let nextInput = made.length + (endImage ? 1 : 0) + (music ? 1 : 0) + voiceFiles.length;
+      const logoIn = logoSmall ? nextInput++ : undefined;
+      if (logoSmall) cmd.input(logoSmall).inputOptions(["-loop 1", "-framerate 30"]);
+      const endLogoIn = logoBig ? nextInput++ : undefined;
+      if (logoBig) cmd.input(logoBig).inputOptions(["-loop 1", "-framerate 30", `-t ${END_SECONDS}`]);
+      const brand: BrandStyle | undefined = p.brand ? { look: brandLook(p.brand.color), logo: logoIn, endColor: p.brand.color, endLogo: endLogoIn } : undefined;
+      let graph = joinGraph(made.length, sz, capFiles, end, brand);
       const maps = ["-map [out]"];
       const mi = made.length + (endImage ? 1 : 0);
       const firstVoice = mi + (music ? 1 : 0);

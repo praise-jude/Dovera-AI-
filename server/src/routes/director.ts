@@ -8,6 +8,7 @@ import { MAX_SCENES, planVideo, SCENE_SECONDS } from "../lib/planner.js";
 import { blockedReason } from "../lib/promptGuard.js";
 import { speak, VOICE_IDS, VOICES, type VoiceId } from "../lib/voice.js";
 import { runDirectorJob, type DirectorParams } from "../worker/director.js";
+import { loadBrand } from "./brand.js";
 
 // VIDORA Director: paste an idea → a shot list (POST /director/plan, free) → edit it → a real advert made of AI
 // video clips (POST /director/render, paid in credits, shown before anything is charged).
@@ -70,6 +71,7 @@ const renderSchema = z.object({
   voice: z.enum(VOICE_IDS as [VoiceId, ...VoiceId[]]).optional(),
   presenterAssetId: z.string().optional(),
   presenterConsent: z.boolean().optional(),
+  useBrand: z.boolean().optional(),
   posts: z.any().optional(),
 });
 
@@ -89,6 +91,9 @@ directorRouter.post("/render", async (req: AuthedRequest, res) => {
     const photo = d.presenterAssetId ? await db.asset.findFirst({ where: { id: d.presenterAssetId, userId: req.userId!, kind: "IMAGE" } }) : null;
     if (!photo) { res.status(400).json({ error: "Choose the photo for your presenter scenes." }); return; }
   }
+  // Brand kit: read from the customer's saved kit (not from the request), copied into the order so later edits
+  // to the kit don't change this advert or its re-filmed versions.
+  const kit = d.useBrand ? await loadBrand(req.userId!) : null;
   const perScene = creditsPerScene(d.resolution);
   const perPresenter = creditsPerPresenterScene(d.resolution);
   const estimate = d.scenes.reduce((sum, s) => sum + (s.presenter ? perPresenter : perScene), 0);
@@ -104,7 +109,8 @@ directorRouter.post("/render", async (req: AuthedRequest, res) => {
   try {
     project ??= await db.project.create({ data: { userId: req.userId!, name: d.title } });
     const params: DirectorParams = { director: true, idea: d.idea, title: d.title, scenes: d.scenes, ratio: d.ratio, resolution: d.resolution, endCard: d.endCard, musicAssetId: d.musicAssetId, voice: d.voice, posts: d.posts, creditsPerScene: perScene,
-      ...(presenting ? { presenterAssetId: d.presenterAssetId, creditsPerPresenterScene: perPresenter } : {}) };
+      ...(presenting ? { presenterAssetId: d.presenterAssetId, creditsPerPresenterScene: perPresenter } : {}),
+      ...(kit ? { brand: { color: kit.color, ...(kit.logoAssetId ? { logoAssetId: kit.logoAssetId } : {}) } } : {}) };
     const job = await db.job.create({ data: { projectId: project.id, type: "TEXT_TO_VIDEO", provider: "fal", status: "QUEUED", statusMessage: "Waiting to start", params: params as object, creditsEstimated: estimate } });
     waitUntil(runDirectorJob(job.id));
     res.status(202).json({ job, projectId: project.id, creditsEstimated: estimate });

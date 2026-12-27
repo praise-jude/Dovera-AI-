@@ -122,3 +122,11 @@ export async function uploadLocalFile(
   const data = await fsRead(localPath);
   return saveFile(storagePath, data, contentType);
 }
+
+// A small text file (e.g. a customer's brand kit), or null when there is none.
+export async function readText(storagePath: string): Promise<string | null> {
+  if (useDisk()) return fsRead(diskPath(storagePath), "utf8").catch(() => null);
+  const result = await blobGet(storagePath, { access: "private" }).catch(() => null);
+  if (!result?.stream) return null;
+  return new Response(result.stream).text();
+}

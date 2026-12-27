@@ -437,6 +437,7 @@ export interface DirectorRenderInput {
   voice?: VoiceId;
   presenterAssetId?: string;
   presenterConsent?: boolean;
+  useBrand?: boolean;
 }
 
 // Voice-over: each scene's line read aloud in Nigerian English (free).
@@ -463,6 +464,14 @@ export interface KeptScene { clip: string; voice?: string; lipSync?: boolean; sh
 export interface DirectorJobParams { director: true; kept?: KeptScene[]; creditsPerScene: number; creditsPerPresenterScene?: number; presenterAssetId?: string; voice?: VoiceId; posts?: PlatformPosts; refilm?: { scene: number } }
 export async function refilmDirector(input: { jobId: string; scene: number; shot: string; caption: string; voice: string }): Promise<{ job: JobRecord; projectId: string; creditsEstimated: number }> {
   return request("/director/refilm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
+}
+// Brand kit: logo, colour, name, website and tagline, saved once and put on every Director advert.
+export interface BrandKit { name: string; website: string; tagline: string; color: string; logoAssetId?: string }
+export async function getBrand(): Promise<BrandKit | null> {
+  return (await request<{ brand: BrandKit | null }>("/brand")).brand;
+}
+export async function saveBrand(kit: BrandKit): Promise<BrandKit> {
+  return (await request<{ brand: BrandKit }>("/brand", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(kit) })).brand;
 }
 export async function renderDirector(input: DirectorRenderInput): Promise<{ job: JobRecord; projectId: string; creditsEstimated: number }> {
   return request("/director/render", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
