@@ -18,7 +18,8 @@ export type Screen =
   | "text-to-video"
   | "music-library"
   | "billing"
-  | "account";
+  | "account"
+  | "admin";
 
 export type Mode = "Text → Video" | "Image → Video" | "Director";
 

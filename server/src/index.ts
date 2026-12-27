@@ -11,6 +11,7 @@ import { billingRouter, korapayWebhookRouter } from "./routes/billing.js";
 import { musicRouter } from "./routes/music.js";
 import { sharedMediaRouter } from "./lib/sharedMedia.js";
 import { brandRouter } from "./routes/brand.js";
+import { adminRouter } from "./routes/admin.js";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -42,6 +43,7 @@ api.use("/billing", billingRouter);
 api.use("/music", musicRouter);
 api.use("/media", sharedMediaRouter);
 api.use("/brand", brandRouter);
+api.use("/admin", adminRouter);
 
 api.use((req, res) => {
   res.status(404).json({ error: "Not found." });

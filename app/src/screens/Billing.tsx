@@ -102,6 +102,13 @@ export function Billing() {
         <a className="download-cta" href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent("VIDORA AI")}`}>Email {SUPPORT_EMAIL}</a>
       </div>
 
+      {owner && (
+        <>
+          <div className="section-label">Owner</div>
+          <Button variant="primary" full onClick={() => go("admin")}>Open the control center</Button>
+        </>
+      )}
+
       <div className="section-label">Account</div>
       <Button variant="secondary" full onClick={() => go("account")}>Manage account &amp; login</Button>
     </div>

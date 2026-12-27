@@ -120,4 +120,5 @@ export const SCREEN_META: Record<string, { title: string; subtitle: string }> = 
   "music-library": { title: "My Music & Sounds", subtitle: "Your uploads, real storage" },
   billing: { title: "Credits", subtitle: "Buy credits with Korapay" },
   account: { title: "Account", subtitle: "Sign up, log in, switch devices" },
+  admin: { title: "Control center", subtitle: "Sales, users, videos and costs" },
 };

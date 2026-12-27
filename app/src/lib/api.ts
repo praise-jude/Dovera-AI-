@@ -497,3 +497,24 @@ export async function saveBrand(kit: BrandKit): Promise<BrandKit> {
 export async function renderDirector(input: DirectorRenderInput): Promise<{ job: JobRecord; projectId: string; creditsEstimated: number }> {
   return request("/director/render", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
 }
+
+// Admin control center (owner accounts only; anyone else gets 404).
+export interface AdminMoney { naira: number; count: number }
+export interface AdminUsage { videos: number; failed: number; creditsUsed: number; falDollars: number }
+export interface AdminOverview {
+  users: { total: number; saved: number; verified: number; new1: number; new7: number; new30: number; payers: number };
+  sales: { today: AdminMoney; week: AdminMoney; month: AdminMoney; all: AdminMoney; notPaid7: number };
+  usage: { week: AdminUsage; month: AdminUsage; running: number };
+  days: { day: string; naira: number; payments: number; newUsers: number; videos: number; failed: number; falDollars: number }[];
+  services: { video: boolean; ai: boolean; email: boolean; payments: boolean };
+}
+export interface AdminUser { id: string; email: string; saved: boolean; verified: boolean; credits: number; joined: string; projects: number; paidNaira: number; owner: boolean }
+export interface AdminPayment { reference: string; naira: number; status: string; purpose?: string; at: string; userId?: string; email?: string }
+export interface AdminJob { id: string; type: string; status?: string; at: string; credits: number; title: string; note?: string | null; error?: string | null; userId?: string; email?: string; resultAssetId?: string | null }
+export const adminOverview = () => request<AdminOverview>("/admin/overview");
+export const adminPayments = () => request<{ payments: AdminPayment[] }>("/admin/payments").then((r) => r.payments);
+export const adminUsers = (q: string, saved: boolean) => request<{ users: AdminUser[] }>(`/admin/users?q=${encodeURIComponent(q)}${saved ? "&saved=1" : ""}`).then((r) => r.users);
+export const adminUser = (id: string) => request<{ user: AdminUser & { createdAt: string; plan: string }; jobs: AdminJob[]; payments: AdminPayment[] }>(`/admin/users/${encodeURIComponent(id)}`);
+export const adminCredits = (id: string, change: number, reason: string) =>
+  request<{ credits: number }>(`/admin/users/${encodeURIComponent(id)}/credits`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ change, reason }) });
+export const adminFailed = () => request<{ jobs: AdminJob[] }>("/admin/failed").then((r) => r.jobs);
