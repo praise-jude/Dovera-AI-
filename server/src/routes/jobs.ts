@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "../db.js";
 import { requireAuth, type AuthedRequest } from "../lib/auth.js";
 import { runSlideshowJob } from "../worker/slideshow.js";
+import { notifyJobDone } from "../lib/notify.js";
 import { runTextToVideoJob, runImageToVideoJob, falCreditMultiplierFor } from "../worker/textToVideo.js";
 import { isRunwayConfigured } from "../lib/runway.js";
 import { isFalConfigured } from "../lib/fal.js";
@@ -157,6 +158,7 @@ jobsRouter.post("/", async (req: AuthedRequest, res) => {
         data: { credits: { decrement: finished.creditsCharged } },
       });
     }
+    await notifyJobDone(job.id);
   });
   waitUntil(jobPromise);
 

@@ -486,6 +486,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
   }, [state.screen, state.realJobId, state.realPending]);
 
+  // The "your video is ready" email links to /?project=<id>: open that video straight away (on another device, after
+  // logging in, the project list opens instead if this account doesn't have it).
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("project");
+    if (!id || !/^[a-z0-9]{10,40}$/i.test(id)) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    void viewProjectResult(id);
+  }, [viewProjectResult]);
+
   // Real progress driver — polls the live job while one is in flight.
   useEffect(() => {
     if (!state.realJobId) return;

@@ -9,6 +9,7 @@ import { blockedReason } from "../lib/promptGuard.js";
 import { speak, VOICE_IDS, VOICES, type VoiceId } from "../lib/voice.js";
 import { runDirectorJob, type DirectorParams } from "../worker/director.js";
 import { loadBrand } from "./brand.js";
+import { notifyJobDone } from "../lib/notify.js";
 
 // VIDORA Director: paste an idea → a shot list (POST /director/plan, free) → edit it → a real advert made of AI
 // video clips (POST /director/render, paid in credits, shown before anything is charged).
@@ -112,7 +113,7 @@ directorRouter.post("/render", async (req: AuthedRequest, res) => {
       ...(presenting ? { presenterAssetId: d.presenterAssetId, creditsPerPresenterScene: perPresenter } : {}),
       ...(kit ? { brand: { color: kit.color, ...(kit.logoAssetId ? { logoAssetId: kit.logoAssetId } : {}) } } : {}) };
     const job = await db.job.create({ data: { projectId: project.id, type: "TEXT_TO_VIDEO", provider: "fal", status: "QUEUED", statusMessage: "Waiting to start", params: params as object, creditsEstimated: estimate } });
-    waitUntil(runDirectorJob(job.id));
+    waitUntil(runDirectorJob(job.id).then(() => notifyJobDone(job.id)));
     res.status(202).json({ job, projectId: project.id, creditsEstimated: estimate });
   } catch (err) {
     await db.user.update({ where: { id: req.userId! }, data: { credits: { increment: estimate } } }).catch(() => {});
@@ -155,7 +156,7 @@ directorRouter.post("/refilm", async (req: AuthedRequest, res) => {
       : { shot: k.shot, caption: k.caption, voice: k.line, ...(k.presenter ? { presenter: true } : {}) }));
     const params: DirectorParams = { ...op, scenes, kept: op.kept, refilm: { scene: d.scene, fromJobId: orig.id } };
     const job = await db.job.create({ data: { projectId: orig.projectId, type: "TEXT_TO_VIDEO", provider: "fal", status: "QUEUED", statusMessage: "Waiting to start", params: params as object, creditsEstimated: price } });
-    waitUntil(runDirectorJob(job.id));
+    waitUntil(runDirectorJob(job.id).then(() => notifyJobDone(job.id)));
     res.status(202).json({ job, projectId: orig.projectId, creditsEstimated: price });
   } catch (err) {
     await db.user.update({ where: { id: req.userId! }, data: { credits: { increment: price } } }).catch(() => {});
