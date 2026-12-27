@@ -60,4 +60,5 @@ export interface ViewState {
   // VIDORA Director: the idea typed on Home, and the ready-made posts for the finished advert.
   directorIdea: string;
   realPosts: import("./api").PlatformPosts | null;
+  realResultJobId: string | null; // the job whose video the result screen shows (for re-filming a scene)
 }

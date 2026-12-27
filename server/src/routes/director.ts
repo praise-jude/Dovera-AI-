@@ -113,3 +113,46 @@ directorRouter.post("/render", async (req: AuthedRequest, res) => {
     throw err;
   }
 });
+
+// Re-film one scene of a finished advert: only that scene is filmed (and paid for) again, at the advert's own price;
+// the other scenes, voices, music and end card are reused, and the result is saved as a new version.
+const refilmSchema = z.object({
+  jobId: z.string().min(1),
+  scene: z.number().int().min(0),
+  shot: z.string().trim().min(10, "Describe the scene in a few words (at least 10 letters).").max(900),
+  caption: z.string().trim().max(60).default(""),
+  voice: z.string().trim().max(160).default(""),
+});
+directorRouter.post("/refilm", async (req: AuthedRequest, res) => {
+  const b = refilmSchema.safeParse(req.body ?? {});
+  if (!b.success) { res.status(400).json({ error: b.error.issues[0]?.message ?? "Check the scene." }); return; }
+  if (!isFalConfigured()) { res.status(503).json({ error: "Real AI video isn't switched on yet. Please try again shortly." }); return; }
+  const d = b.data;
+  const orig = await db.job.findFirst({ where: { id: d.jobId, status: "COMPLETED", project: { userId: req.userId! } } });
+  const op = orig?.params as unknown as DirectorParams | undefined;
+  if (!orig || !op?.director || !op.kept?.length) { res.status(404).json({ error: "This advert can't be re-filmed. Only adverts made from now on keep their scenes." }); return; }
+  if (d.scene >= op.kept.length) { res.status(400).json({ error: "That scene isn't in this advert." }); return; }
+  const blocked = blockedReason(d.shot, d.caption, d.voice);
+  if (blocked) { res.status(400).json({ error: blocked }); return; }
+  const presenter = !!op.kept[d.scene].presenter && !!op.presenterAssetId && !!op.voice;
+  if (presenter && !d.voice) { res.status(400).json({ error: "Write what you say in this scene." }); return; }
+  const price = presenter ? (op.creditsPerPresenterScene ?? op.creditsPerScene) : op.creditsPerScene;
+  const took = await db.user.updateMany({ where: { id: req.userId!, credits: { gte: price } }, data: { credits: { decrement: price } } });
+  if (took.count !== 1) {
+    const user = await db.user.findUniqueOrThrow({ where: { id: req.userId! } });
+    res.status(402).json({ error: "Not enough credits to re-film this scene.", creditsRequired: price, creditsAvailable: user.credits });
+    return;
+  }
+  try {
+    const scenes = op.kept.map((k, i) => (i === d.scene
+      ? { shot: d.shot, caption: d.caption, voice: d.voice, ...(presenter ? { presenter: true } : {}) }
+      : { shot: k.shot, caption: k.caption, voice: k.line, ...(k.presenter ? { presenter: true } : {}) }));
+    const params: DirectorParams = { ...op, scenes, kept: op.kept, refilm: { scene: d.scene, fromJobId: orig.id } };
+    const job = await db.job.create({ data: { projectId: orig.projectId, type: "TEXT_TO_VIDEO", provider: "fal", status: "QUEUED", statusMessage: "Waiting to start", params: params as object, creditsEstimated: price } });
+    waitUntil(runDirectorJob(job.id));
+    res.status(202).json({ job, projectId: orig.projectId, creditsEstimated: price });
+  } catch (err) {
+    await db.user.update({ where: { id: req.userId! }, data: { credits: { increment: price } } }).catch(() => {});
+    throw err;
+  }
+});

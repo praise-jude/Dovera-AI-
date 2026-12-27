@@ -33,6 +33,7 @@ const initialState: ViewState = {
   realResultSeed: null,
   directorIdea: "",
   realPosts: null,
+  realResultJobId: null,
   realError: null,
 };
 
@@ -68,6 +69,7 @@ interface Store extends ViewState {
   setDirectorIdea: (idea: string) => void;
   setCredits: (credits: number) => void;
   startDirector: (input: api.DirectorRenderInput) => Promise<void>;
+  startRefilm: (input: { jobId: string; scene: number; shot: string; caption: string; voice: string }) => Promise<void>;
   startTextToVideo: (opts: {
     projectName: string;
     prompt: string;
@@ -202,7 +204,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         throw new Error("NO_RESULT");
       }
       const url = api.getAssetFileUrl(completedJob.resultAssetId);
-      setState((s) => ({ ...s, realResultUrl: url, realJobType: completedJob.type }));
+      const dp = completedJob.params as unknown as api.DirectorJobParams | undefined;
+      setState((s) => ({ ...s, realResultUrl: url, realJobType: completedJob.type, realResultJobId: completedJob.id, realPosts: dp?.director ? dp.posts ?? null : s.realPosts }));
     } catch {
       setState((s) => ({ ...s, screen: "projects", realError: null }));
     }
@@ -356,6 +359,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  // Re-film one scene: a new version of the same advert, made in the same project.
+  const startRefilm = useCallback(async (input: { jobId: string; scene: number; shot: string; caption: string; voice: string }) => {
+    setState((s) => ({ ...s, prog: 0, realJobId: null, realPending: true, realError: null, realResultUrl: null, realResultExpandedPrompt: null, realResultSeed: null, realStatusMessage: `Re-filming scene ${input.scene + 1}`, prevScreen: "result", screen: "generating" }));
+    try {
+      await api.ensureAuth();
+      const { job, projectId } = await api.refilmDirector(input);
+      setState((s) => ({ ...s, realProjectId: projectId, realJobId: job.id, realJobType: "TEXT_TO_VIDEO", realPending: false }));
+    } catch (err) {
+      setState((s) => ({ ...s, realPending: false, realError: err instanceof api.ApiError ? err.message : "Couldn't start re-filming. Please try again." }));
+    }
+  }, []);
+
   const startTextToVideo = useCallback(
     async (opts: {
       projectName: string;
@@ -493,6 +508,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             realResultExpandedPrompt: aiParams?.expandedPrompt ?? null,
             realResultSeed: aiParams?.resultSeed ?? null,
             realJobType: job.type,
+            realResultJobId: job.id,
             credits: me ? me.credits.toLocaleString() : s.credits,
             screen: "result",
             prevScreen: "generating",
@@ -542,6 +558,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setDirectorIdea,
     setCredits,
     startDirector,
+    startRefilm,
     startImageToVideo,
     viewProjectResult,
     exportInFormat,

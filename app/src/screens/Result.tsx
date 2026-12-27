@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import * as api from "../lib/api";
 import { useStore } from "../lib/store";
 import { Button, Chip, Placeholder } from "../components/ui";
 import { IconPlay } from "../components/icons";
@@ -40,6 +41,77 @@ function ReadyPosts({ posts }: { posts: import("../lib/api").PlatformPosts }) {
   );
 }
 
+const field: React.CSSProperties = {
+  width: "100%", background: "var(--surface-raise, rgba(255,255,255,.04))", border: "1px solid var(--border, rgba(255,255,255,.08))",
+  borderRadius: 11, color: "inherit", font: "inherit", padding: "8px 10px", boxSizing: "border-box",
+};
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
+// Re-film one scene: watch a scene, change what it shows (or its words), and only that scene is filmed and paid for again.
+function RefilmScenes({ jobId, onWatch }: { jobId: string; onWatch: (sec: number) => void }) {
+  const { startRefilm, credits } = useStore();
+  const [p, setP] = useState<api.DirectorJobParams | null>(null);
+  const [open, setOpen] = useState<number | null>(null);
+  const [draft, setDraft] = useState({ shot: "", caption: "", voice: "" });
+  useEffect(() => {
+    let off = false;
+    setP(null); setOpen(null);
+    api.getJob(jobId).then((j) => { if (!off) setP(j.params as unknown as api.DirectorJobParams); }, () => undefined);
+    return () => { off = true; };
+  }, [jobId]);
+  if (!p?.director || !p.kept?.length) return null;
+  const kept = p.kept;
+  const balance = Number(String(credits).replace(/\D/g, "")) || 0;
+  const priceOf = (k: api.KeptScene) => (k.presenter && p.presenterAssetId ? p.creditsPerPresenterScene ?? p.creditsPerScene : p.creditsPerScene);
+  const edit = (i: number) => {
+    if (open === i) { setOpen(null); return; }
+    setOpen(i); setDraft({ shot: kept[i].shot, caption: kept[i].caption, voice: kept[i].line });
+    onWatch(i * 5);
+  };
+  return (
+    <div className="plan-card" style={{ margin: "12px 0" }}>
+      <div className="plan-card-header"><span>Fix one scene</span><span className="mono plan-badge">ONLY THAT SCENE IS CHARGED</span></div>
+      <p className="plan-row-desc" style={{ padding: "8px 14px 0", whiteSpace: "normal" }}>
+        Not happy with a scene? Change what it shows and film just that one again. The rest of the advert stays the same, and this version is kept.
+      </p>
+      <div className="plan-rows">
+        {kept.map((k, i) => (
+          <div key={i} className="plan-row" style={{ alignItems: "flex-start", flexWrap: "wrap" }}>
+            <span className="mono plan-row-num">{String(i + 1).padStart(2, "0")}</span>
+            <div className="plan-row-body" style={{ flex: 1, minWidth: 0 }}>
+              <div className="plan-row-name">{k.caption || k.shot.slice(0, 40)}</div>
+              <div className="plan-row-desc">{clock(i * 5)}–{clock(i * 5 + 5)}{k.presenter ? " · you on camera" : ""}</div>
+            </div>
+            <button className="plan-row-edit" onClick={() => onWatch(i * 5)} aria-label={`Watch scene ${i + 1}`}>watch</button>
+            <button className="plan-row-edit" onClick={() => edit(i)} aria-label={`Re-film scene ${i + 1}`}>{open === i ? "close" : "re-film"}</button>
+            {open === i && (
+              <div style={{ display: "grid", gap: 6, width: "100%", marginTop: 8 }}>
+                <textarea style={{ ...field, minHeight: 70, fontSize: 12.5 }} value={draft.shot} maxLength={900} onChange={(e) => setDraft({ ...draft, shot: e.target.value })}
+                  aria-label={`What scene ${i + 1} shows`} placeholder="What this scene shows" />
+                <input style={{ ...field, fontWeight: 600 }} value={draft.caption} maxLength={60} placeholder="Words on screen (optional)"
+                  onChange={(e) => setDraft({ ...draft, caption: e.target.value })} aria-label={`Caption of scene ${i + 1}`} />
+                {p.voice && (
+                  <input style={field} value={draft.voice} maxLength={160} placeholder={k.presenter ? "What you say" : "What the voice says (optional)"}
+                    onChange={(e) => setDraft({ ...draft, voice: e.target.value })} aria-label={`Voice line of scene ${i + 1}`} />
+                )}
+                {k.presenter && <span className="plan-row-desc" style={{ whiteSpace: "normal" }}>Your photo says this line again.</span>}
+                {(() => {
+                  const price = priceOf(k);
+                  const short = draft.shot.trim().length < 10 ? "Describe the scene in a few words (at least 10 letters)."
+                    : k.presenter && p.presenterAssetId && !draft.voice.trim() ? "Write what you say in this scene." : "";
+                  if (short) return <span className="plan-row-desc" style={{ color: "var(--warn, #F5B83D)", whiteSpace: "normal" }}>{short}</span>;
+                  if (price > balance) return <Button variant="secondary" full disabled>Not enough credits ({price} needed)</Button>;
+                  return <Button variant="primary" full onClick={() => startRefilm({ jobId, scene: i, shot: draft.shot.trim(), caption: draft.caption.trim(), voice: draft.voice.trim() })}>Re-film scene {i + 1} · {price} credits</Button>;
+                })()}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function Result() {
   const {
     go,
@@ -49,11 +121,20 @@ export function Result() {
     realResultExpandedPrompt,
     realResultSeed,
     realPosts,
+    realResultJobId,
     exportInFormat,
     startEditProject,
   } = useStore();
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [seedCopied, setSeedCopied] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const watch = (sec: number) => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.scrollIntoView({ behavior: "smooth", block: "center" });
+    v.currentTime = sec + 0.05;
+    v.play().catch(() => undefined);
+  };
   const isAiVideo = realJobType === "TEXT_TO_VIDEO" || realJobType === "IMAGE_TO_VIDEO";
 
   if (!realResultUrl) {
@@ -76,6 +157,7 @@ export function Result() {
         {realResultUrl ? (
           <>
             <video
+              ref={videoRef}
               className="player-bg"
               src={realResultUrl}
               controls
@@ -108,6 +190,8 @@ export function Result() {
           ↓ Download video
         </a>
       )}
+
+      {realResultUrl && realResultJobId && realJobType === "TEXT_TO_VIDEO" && <RefilmScenes jobId={realResultJobId} onWatch={watch} />}
 
       {realResultUrl && realPosts && <ReadyPosts posts={realPosts} />}
 

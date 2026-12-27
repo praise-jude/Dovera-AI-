@@ -441,6 +441,12 @@ export async function voicePreview(voice: VoiceId, text: string): Promise<Blob> 
   }
   return res.blob();
 }
+// Re-film one scene of a finished advert (only that scene is charged). Adverts keep their scenes from 27 Dec 2026.
+export interface KeptScene { clip: string; voice?: string; lipSync?: boolean; shot: string; caption: string; line: string; presenter?: boolean }
+export interface DirectorJobParams { director: true; kept?: KeptScene[]; creditsPerScene: number; creditsPerPresenterScene?: number; presenterAssetId?: string; voice?: VoiceId; posts?: PlatformPosts; refilm?: { scene: number } }
+export async function refilmDirector(input: { jobId: string; scene: number; shot: string; caption: string; voice: string }): Promise<{ job: JobRecord; projectId: string; creditsEstimated: number }> {
+  return request("/director/refilm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
+}
 export async function renderDirector(input: DirectorRenderInput): Promise<{ job: JobRecord; projectId: string; creditsEstimated: number }> {
   return request("/director/render", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
 }

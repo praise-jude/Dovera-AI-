@@ -40,7 +40,13 @@ export interface DirectorParams {
   creditsPerScene: number;
   presenterAssetId?: string; // the photo that speaks in scenes marked presenter
   creditsPerPresenterScene?: number;
+  kept?: KeptScene[]; // every scene of the finished advert, saved so one scene can be re-filmed later
+  refilm?: { scene: number; fromJobId: string }; // film only this scene again; the others come from `kept`
 }
+
+// One scene of a finished advert, kept in storage: its clip and its fitted voice line (lipSync: said on camera,
+// so the voice starts with the scene; otherwise it's voice-over that starts a moment in).
+export interface KeptScene { clip: string; voice?: string; lipSync?: boolean; shot: string; caption: string; line: string; presenter?: boolean }
 
 const SIZE: Record<DirectorParams["ratio"], { w: number; h: number }> = { "9:16": { w: 720, h: 1280 }, "16:9": { w: 1280, h: 720 }, "1:1": { w: 1080, h: 1080 } };
 const END_SECONDS = 3;
@@ -157,14 +163,16 @@ export async function runDirectorJob(jobId: string): Promise<void> {
   const p = job.params as unknown as DirectorParams;
   const userId = job.project.userId;
   const workDir = await mkdtemp(join(tmpdir(), "vidora-dir-"));
-  type Clip = { file: string; caption: string; voice: string; voiceFile?: string; cost: number };
+  type Clip = { file: string; caption: string; voice: string; voiceFile?: string; lipSync?: boolean; cost: number; keptClip?: string; keptVoice?: string };
   const made: Clip[] = [];
   const shared: string[] = [];
   try {
     const sz = SIZE[p.ratio] ?? SIZE["9:16"];
     // "You on camera": the presenter photo is made ready once and given fal a short-lived link.
     let photoUrl: string | null = null;
-    if (p.scenes.some((s) => s.presenter)) {
+    const target = p.refilm?.scene ?? -1;
+    const filming = (i: number) => !p.refilm || i === target;
+    if (p.scenes.some((s, i) => s.presenter && filming(i))) {
       const a = p.presenterAssetId && p.voice ? await db.asset.findFirst({ where: { id: p.presenterAssetId, userId, kind: "IMAGE" } }) : null;
       if (!a) throw new UserFacingError("The presenter photo couldn't be found. Your credits were given back — please choose the photo again.");
       const src = join(workDir, "presenter-src"), jpg = join(workDir, "presenter.jpg");
@@ -183,15 +191,32 @@ export async function runDirectorJob(jobId: string): Promise<void> {
       if (!res.ok) throw new Error(`talking photo download ${res.status}`);
       const file = join(workDir, `scene-${i}.mp4`);
       await writeFile(file, Buffer.from(await res.arrayBuffer()));
-      return { file, caption: sc.caption, voice: sc.voice, voiceFile: fit, cost: p.creditsPerPresenterScene ?? p.creditsPerScene };
+      return { file, caption: sc.caption, voice: sc.voice, voiceFile: fit, lipSync: true, cost: p.creditsPerPresenterScene ?? p.creditsPerScene };
     };
     let presenterFellBack = 0;
     // 1. One real clip per scene, 3 scenes filmed at the same time, kept in order. A scene that fails is tried once
     // more, then skipped (and not charged). A payment or key problem stops everything and gives all credits back.
     const clips: (Clip | null)[] = p.scenes.map(() => null);
     let done = 0, next = 0, stop: unknown = null;
+    // Re-filming one scene: the other scenes (and their voices) are taken from the advert as it was. The re-filmed
+    // scene keeps its recorded voice when its line didn't change, so no new voice is needed.
+    if (p.refilm) {
+      if (!p.kept || p.kept.length !== p.scenes.length || target < 0 || target >= p.scenes.length) throw new UserFacingError("This advert's scenes couldn't be found. Your credits were given back.");
+      await Promise.all(p.kept.map(async (k, i) => {
+        if (i === target) {
+          if (k.voice && k.line.trim() === p.scenes[i].voice.trim()) await downloadToLocalFile(k.voice, join(workDir, `voice-${i}.wav`));
+          return;
+        }
+        const file = join(workDir, `scene-${i}.mp4`);
+        await downloadToLocalFile(k.clip, file);
+        let voiceFile: string | undefined;
+        if (k.voice) { voiceFile = join(workDir, `kept-voice-${i}.wav`); await downloadToLocalFile(k.voice, voiceFile); }
+        clips[i] = { file, caption: p.scenes[i].caption, voice: p.scenes[i].voice, voiceFile, lipSync: k.lipSync, cost: 0, keptClip: k.clip, keptVoice: k.voice };
+      }));
+    }
     const filmOne = async (i: number) => {
       const sc = p.scenes[i];
+      if (!filming(i)) return;
       // A presenter scene is tried twice; if the photo can't be made to speak, the scene is filmed the normal way
       // (at the normal price) and its line is read as voice-over.
       if (sc.presenter && photoUrl && sc.voice.trim()) {
@@ -222,13 +247,14 @@ export async function runDirectorJob(jobId: string): Promise<void> {
         if (res?.ok) {
           const file = join(workDir, `scene-${i}.mp4`);
           await writeFile(file, Buffer.from(await res.arrayBuffer()));
-          clips[i] = { file, caption: sc.caption, voice: sc.voice ?? "", cost: p.creditsPerScene };
+          const fit = join(workDir, `voice-${i}.wav`); // already recorded for a presenter try, or kept from before
+          clips[i] = { file, caption: sc.caption, voice: sc.voice ?? "", voiceFile: existsSync(fit) && sc.voice?.trim() ? fit : undefined, cost: p.creditsPerScene };
         }
       }
       done++;
       await setJob(jobId, { status: "GENERATING", progress: Math.round(5 + (done / p.scenes.length) * 80), statusMessage: `Filmed ${done} of ${p.scenes.length} scenes` }).catch(() => {});
     };
-    await setJob(jobId, { status: "GENERATING", progress: 5, statusMessage: `Filming ${p.scenes.length} scenes` });
+    await setJob(jobId, { status: "GENERATING", progress: 5, statusMessage: p.refilm ? `Re-filming scene ${target + 1}` : `Filming ${p.scenes.length} scenes` });
     await Promise.all(Array.from({ length: Math.min(3, p.scenes.length) }, async () => {
       while (!stop && next < p.scenes.length) {
         const i = next++;
@@ -236,6 +262,7 @@ export async function runDirectorJob(jobId: string): Promise<void> {
       }
     }));
     if (stop) throw stop;
+    if (p.refilm && !clips[target]) throw new UserFacingError(`Scene ${target + 1} couldn't be filmed again. Your credits were given back — try describing it differently.`);
     for (const c of clips) if (c) made.push(c);
     if (!made.length) throw new UserFacingError("None of the scenes could be filmed. Your credits were given back — try again, maybe with a simpler idea.");
 
@@ -264,8 +291,6 @@ export async function runDirectorJob(jobId: string): Promise<void> {
     // Voice-over: each line read by the chosen voice, two at a time. A line that can't be voiced is left out.
     const voiceFiles: { file: string; start: number }[] = [];
     let voiceMissed = 0;
-    // A presenter scene already has its voice, placed at the very start of the scene so it matches the lips.
-    made.forEach((m, i) => { if (m.voiceFile) voiceFiles.push({ file: m.voiceFile, start: i * SCENE_SECONDS }); });
     if (p.voice) {
       await setJob(jobId, { status: "EXPORTING", progress: 89, statusMessage: "Recording the voice-over" }).catch(() => {});
       const lines = made.map((m, i) => ({ i, text: m.voiceFile ? "" : m.voice.trim() })).filter((l) => l.text);
@@ -277,12 +302,13 @@ export async function runDirectorJob(jobId: string): Promise<void> {
             const raw = join(workDir, `vo-${l.i}-raw.wav`), fit = join(workDir, `vo-${l.i}.wav`);
             await writeFile(raw, await speak(l.text, p.voice!));
             await fitVoice(raw, fit);
-            voiceFiles.push({ file: fit, start: l.i * SCENE_SECONDS + 0.15 });
+            made[l.i].voiceFile = fit;
           } catch (err) { voiceMissed++; console.error(`[director ${jobId}] voice line ${l.i + 1}:`, err); }
         }
       }));
-      voiceFiles.sort((a, b) => a.start - b.start);
     }
+    // A line said on camera starts with its scene so it matches the lips; voice-over starts a moment in.
+    made.forEach((m, i) => { if (m.voiceFile) voiceFiles.push({ file: m.voiceFile, start: i * SCENE_SECONDS + (m.lipSync ? 0 : 0.15) }); });
     const total = made.length * SCENE_SECONDS + (end ? END_SECONDS : 0);
     const out = join(workDir, "advert.mp4");
     await new Promise<void>((resolve, reject) => {
@@ -319,12 +345,27 @@ export async function runDirectorJob(jobId: string): Promise<void> {
       const { size: ts } = await uploadLocalFile(tp, thumb, "image/jpeg");
       thumbnailAssetId = (await db.asset.create({ data: { userId, projectId: job.projectId, kind: "IMAGE", filename: `${name} thumbnail.jpg`, storagePath: tp, mimeType: "image/jpeg", sizeBytes: ts } })).id;
     } catch (err) { console.error(`[director ${jobId}] thumbnail:`, err); }
+    // Every scene is kept (clip and voice) so the customer can re-film one later without paying for the rest.
+    let kept: KeptScene[] | undefined;
+    try {
+      kept = [];
+      for (let i = 0; i < made.length; i++) {
+        const m = made[i];
+        const sc = p.refilm ? p.scenes[i] : p.scenes[clips.indexOf(m)];
+        const clip = m.keptClip ?? storagePathFor(userId, `scenes/${randomUUID()}.mp4`);
+        if (!m.keptClip) await uploadLocalFile(clip, m.file, "video/mp4");
+        let voice = m.keptVoice;
+        if (!voice && m.voiceFile) { voice = storagePathFor(userId, `scenes/${randomUUID()}.wav`); await uploadLocalFile(voice, m.voiceFile, "audio/wav"); }
+        kept.push({ clip, ...(voice ? { voice } : {}), ...(m.lipSync ? { lipSync: true, presenter: true } : {}), shot: sc.shot, caption: m.caption, line: m.voice });
+      }
+    } catch (err) { kept = undefined; console.error(`[director ${jobId}] keeping scenes:`, err); }
     const charged = made.reduce((sum, m) => sum + m.cost, 0);
     const refund = job.creditsEstimated - charged;
     if (refund > 0) await db.user.update({ where: { id: userId }, data: { credits: { increment: refund } } });
     await setJob(jobId, {
       status: "COMPLETED", progress: 100, resultAssetId: asset.id, thumbnailAssetId, creditsCharged: charged,
-      statusMessage: [
+      ...(kept ? { params: { ...p, kept } as object } : {}),
+      statusMessage: p.refilm ? `Done — scene ${target + 1} re-filmed` : [
         made.length < p.scenes.length ? `${p.scenes.length - made.length} scene(s) couldn't be filmed and weren't charged` : "",
         voiceMissed ? `${voiceMissed} voice line(s) couldn't be recorded` : "",
         presenterFellBack ? `${presenterFellBack} presenter scene(s) were filmed as normal scenes and charged less` : "",
