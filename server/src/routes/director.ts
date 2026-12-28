@@ -22,9 +22,9 @@ directorRouter.use(requireAuth);
 
 // Same rate as a single AI clip (5 credits a second at 480p; 720p ×2, 1080p ×3), so prices stay consistent.
 const CREDITS_PER_SECOND = 5;
-const creditsPerScene = (resolution: "480p" | "720p" | "1080p") => SCENE_SECONDS * CREDITS_PER_SECOND * falCreditMultiplierFor(resolution);
+export const creditsPerScene = (resolution: "480p" | "720p" | "1080p") => SCENE_SECONDS * CREDITS_PER_SECOND * falCreditMultiplierFor(resolution);
 // "You on camera" (a talking photo) costs fal $0.08 a second at 480p and $0.15 at 720p, its best; same rate of 1 credit a cent.
-const creditsPerPresenterScene = (resolution: "480p" | "720p" | "1080p") => SCENE_SECONDS * (resolution === "480p" ? 8 : 15);
+export const creditsPerPresenterScene = (resolution: "480p" | "720p" | "1080p") => SCENE_SECONDS * (resolution === "480p" ? 8 : 15);
 const presenterPrices = () => ({ "480p": creditsPerPresenterScene("480p"), "720p": creditsPerPresenterScene("720p"), "1080p": creditsPerPresenterScene("1080p") });
 
 const planSchema = z.object({
@@ -170,7 +170,9 @@ directorRouter.post("/refilm", async (req: AuthedRequest, res) => {
   if (blocked) { res.status(400).json({ error: blocked }); return; }
   const presenter = !!op.kept[d.scene].presenter && !!op.presenterAssetId && !!op.voice;
   if (presenter && !d.voice) { res.status(400).json({ error: "Write what you say in this scene." }); return; }
-  const price = presenter ? (op.creditsPerPresenterScene ?? op.creditsPerScene) : op.creditsPerScene;
+  const k0 = op.kept[d.scene];
+  const price = op.series && k0.speaker && d.voice ? op.series.creditsTalk : op.series && k0.cast?.length ? op.series.creditsCast
+    : presenter ? (op.creditsPerPresenterScene ?? op.creditsPerScene) : op.creditsPerScene;
   const took = await db.user.updateMany({ where: { id: req.userId!, credits: { gte: price } }, data: { credits: { decrement: price } } });
   if (took.count !== 1) {
     const user = await db.user.findUniqueOrThrow({ where: { id: req.userId! } });
@@ -178,9 +180,10 @@ directorRouter.post("/refilm", async (req: AuthedRequest, res) => {
     return;
   }
   try {
+    const who = (k: (typeof op.kept)[number]) => ({ ...(k.speaker ? { speaker: k.speaker } : {}), ...(k.cast ? { cast: k.cast } : {}), ...(k.mood ? { mood: k.mood } : {}) });
     const scenes = op.kept.map((k, i) => (i === d.scene
-      ? { shot: d.shot, caption: d.caption, voice: d.voice, ...(presenter ? { presenter: true } : {}) }
-      : { shot: k.shot, caption: k.caption, voice: k.line, ...(k.presenter ? { presenter: true } : {}) }));
+      ? { shot: d.shot, caption: d.caption, voice: d.voice, ...(presenter && !op.series ? { presenter: true } : {}), ...who(k) }
+      : { shot: k.shot, caption: k.caption, voice: k.line, ...(k.presenter && !op.series ? { presenter: true } : {}), ...who(k) }));
     // A re-filmed version is a new cut, so it starts its own family of sizes (resize is dropped).
     const { resize: _s, ...base } = op;
     const params: DirectorParams = { ...base, scenes, kept: op.kept, refilm: { scene: d.scene, fromJobId: orig.id } };
@@ -241,7 +244,7 @@ directorRouter.post("/resize", async (req: AuthedRequest, res) => {
     return;
   }
   const kept = op.kept.map((k) => ({ ...k, ratio: k.ratio ?? op.ratio }));
-  const scenes = kept.map((k) => ({ shot: k.shot, caption: k.caption, voice: k.line, ...(k.presenter ? { presenter: true } : {}) }));
+  const scenes = kept.map((k) => ({ shot: k.shot, caption: k.caption, voice: k.line, ...(k.presenter && !op.series ? { presenter: true } : {}), ...(k.speaker ? { speaker: k.speaker } : {}), ...(k.cast ? { cast: k.cast } : {}), ...(k.mood ? { mood: k.mood } : {}) }));
   const { refilm: _r, ...rest } = op;
   const params: DirectorParams = { ...rest, ratio, scenes, kept, resize: { fromJobId: f.original.id } };
   const job = await db.job.create({ data: { projectId: f.original.projectId, type: "TEXT_TO_VIDEO", provider: "fal", status: "QUEUED", statusMessage: "Waiting to start", params: params as object, creditsEstimated: 0 } });

@@ -5,6 +5,7 @@ import { Header, TabBar } from "./components/Chrome";
 import { CreditSheet } from "./screens/CreditSheet";
 import { Home } from "./screens/Home";
 import { Director } from "./screens/Director";
+import { SeriesStudio } from "./screens/Series";
 import { Storyboard } from "./screens/Storyboard";
 import { SceneEditor } from "./screens/SceneEditor";
 import { CharacterLock } from "./screens/CharacterLock";
@@ -31,6 +32,7 @@ import type { Screen } from "./lib/types";
 const SCREEN_MAP: Record<Screen, FC> = {
   home: Home,
   director: Director,
+  series: SeriesStudio,
   storyboard: Storyboard,
   scene: SceneEditor,
   character: CharacterLock,

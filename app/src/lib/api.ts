@@ -572,3 +572,43 @@ export type FalInfo = ({ ok: true; balance: number; currency: string } | { ok: f
 export const adminFal = (fresh = false) => request<FalInfo>(`/admin/fal${fresh ? "?fresh=1" : ""}`);
 export const saveAdminFal = (b: { key?: string; lowAt?: number; clear?: boolean }) =>
   request<FalInfo>("/admin/fal", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
+
+// ---------- VIDORA Series: short drama episodes with a fixed cast ----------
+export type CastVoiceId = "man-deep" | "man-young" | "man-older" | "man-firm" | "man-funny" | "woman-firm" | "woman-young" | "woman-warm" | "woman-older" | "woman-bright";
+export interface CastMember { id: string; name: string; role: string; look: string; voice: CastVoiceId; faceAssetId: string; real?: boolean }
+export interface SeriesEpisode { n: number; title: string; summary: string; jobId?: string; createdAt: string }
+export interface Series { id: string; title: string; premise: string; genre: string; language: LangId; ratio: AdvertRatio; handle: string; cast: CastMember[]; episodes: SeriesEpisode[]; projectId?: string }
+export interface SeriesScene { shot: string; caption: string; voice: string; speaker: string; cast: string[]; mood: string }
+export interface EpisodePlan { title: string; summary: string; scenes: SeriesScene[]; posts: PlatformPosts; by: "gemini" | "built-in" }
+export interface SeriesPrices { face: number; talk: Record<"480p" | "720p", number>; cast: Record<"480p" | "720p", number>; plain: Record<"480p" | "720p", number> }
+export interface SeriesHome { series: Series[]; voices: { id: CastVoiceId; label: string }[]; genres: string[]; prices: SeriesPrices; credits: number; ready: boolean }
+export interface EpisodeState extends SeriesEpisode { status: string; progress: number; resultAssetId: string | null; message: string }
+
+const json = (method: string, body: unknown): RequestInit => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+export async function getSeriesHome(): Promise<SeriesHome> { return request("/series"); }
+export async function createSeries(input: { title: string; premise: string; genre: string; language: LangId; ratio: AdvertRatio; handle: string }): Promise<Series> {
+  return (await request<{ series: Series }>("/series", json("POST", input))).series;
+}
+export async function updateSeries(id: string, input: Partial<{ title: string; premise: string; genre: string; handle: string }>): Promise<Series> {
+  return (await request<{ series: Series }>(`/series/${encodeURIComponent(id)}`, json("PATCH", input))).series;
+}
+export async function deleteSeries(id: string): Promise<void> { await request(`/series/${encodeURIComponent(id)}`, { method: "DELETE" }); }
+export async function addCast(id: string, input: { name: string; role: string; look: string; voice: CastVoiceId; photoAssetId?: string; consent?: boolean }): Promise<{ series: Series; credits: number }> {
+  return request(`/series/${encodeURIComponent(id)}/cast`, json("POST", input));
+}
+export async function updateCast(id: string, cid: string, input: Partial<{ name: string; role: string; look: string; voice: CastVoiceId; newFace: boolean; photoAssetId: string; consent: boolean }>): Promise<{ series: Series; credits: number }> {
+  return request(`/series/${encodeURIComponent(id)}/cast/${encodeURIComponent(cid)}`, json("PATCH", input));
+}
+export async function removeCast(id: string, cid: string): Promise<Series> {
+  return (await request<{ series: Series }>(`/series/${encodeURIComponent(id)}/cast/${encodeURIComponent(cid)}`, { method: "DELETE" })).series;
+}
+export async function planEpisode(id: string, input: { idea: string; seconds: number; part?: number }): Promise<{ plan: EpisodePlan; part: number; prices: SeriesPrices }> {
+  return request(`/series/${encodeURIComponent(id)}/plan`, json("POST", input));
+}
+export interface EpisodeRenderInput { part: number; title: string; summary: string; scenes: SeriesScene[]; resolution: "480p" | "720p"; narrator: VoiceId; posts?: PlatformPosts; musicAssetId?: string }
+export async function renderEpisode(id: string, input: EpisodeRenderInput): Promise<{ job: JobRecord; projectId: string; creditsEstimated: number }> {
+  return request(`/series/${encodeURIComponent(id)}/render`, json("POST", input));
+}
+export async function getEpisodes(id: string): Promise<EpisodeState[]> {
+  return (await request<{ episodes: EpisodeState[] }>(`/series/${encodeURIComponent(id)}/episodes`)).episodes;
+}

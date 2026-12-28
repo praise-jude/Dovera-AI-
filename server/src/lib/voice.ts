@@ -12,6 +12,22 @@ export const VOICES = {
 export type VoiceId = keyof typeof VOICES;
 export const VOICE_IDS = Object.keys(VOICES) as VoiceId[];
 
+// Character voices for series (drama): each character keeps their own voice in every episode.
+export const CAST_VOICES = {
+  "man-deep": { name: "Charon", label: "Man · deep, calm", style: "a deep, calm Nigerian man in his forties" },
+  "man-young": { name: "Puck", label: "Young man · lively", style: "an energetic young Nigerian man in his twenties" },
+  "man-older": { name: "Algenib", label: "Older man · fatherly", style: "an older Nigerian man with a gravelly, fatherly voice" },
+  "man-firm": { name: "Orus", label: "Man · firm, serious", style: "a firm, serious Nigerian man" },
+  "man-funny": { name: "Fenrir", label: "Young man · funny", style: "an excitable, funny young Nigerian man" },
+  "woman-firm": { name: "Kore", label: "Woman · confident", style: "a confident Nigerian woman" },
+  "woman-young": { name: "Leda", label: "Young woman", style: "a youthful Nigerian woman in her twenties" },
+  "woman-warm": { name: "Sulafat", label: "Woman · warm, caring", style: "a warm, caring Nigerian woman" },
+  "woman-older": { name: "Gacrux", label: "Older woman · mother", style: "a mature Nigerian woman, like a mother or an aunty" },
+  "woman-bright": { name: "Aoede", label: "Woman · cheerful", style: "a bright, cheerful Nigerian woman" },
+} as const;
+export type CastVoiceId = keyof typeof CAST_VOICES;
+export const CAST_VOICE_IDS = Object.keys(CAST_VOICES) as CastVoiceId[];
+
 const MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"];
 
 // Raw 16-bit PCM (what older models send) wrapped in a WAV header so ffmpeg reads it like the others.
@@ -33,10 +49,11 @@ export function sayable(text: string): string {
     .replace(/(\+?\d[\d\s-]{9,}\d)/g, (m) => { const d = m.replace(/\D/g, ""); return d.length === 11 ? `${d.slice(0, 4)}, ${d.slice(4, 7)}, ${d.slice(7)}` : m; });
 }
 
-export async function speak(text: string, voice: VoiceId, fetchImpl: typeof fetch = fetch, lang: LangId = "en"): Promise<Buffer> {
+// mood (series): how the character feels saying it ("angry", "worried", "laughing"), so dialogue sounds acted.
+export async function speak(text: string, voice: VoiceId | CastVoiceId, fetchImpl: typeof fetch = fetch, lang: LangId = "en", mood = ""): Promise<Buffer> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("no Gemini key for voice-over");
-  const v = VOICES[voice] ?? VOICES.deep;
+  const v = (VOICES as Record<string, { name: string; style: string }>)[voice] ?? (CAST_VOICES as Record<string, { name: string; style: string }>)[voice] ?? VOICES.deep;
   const line = sayable(text.trim()).slice(0, 300);
   if (!line) throw new Error("empty line");
   let last = "";
@@ -48,7 +65,9 @@ export async function speak(text: string, voice: VoiceId, fetchImpl: typeof fetc
       method: "POST",
       headers: { "x-goog-api-key": key, "content-type": "application/json" },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: `Read this line as ${v.style}, a professional TV-commercial voice-over artist: calm, confident and warm, at a natural, unhurried pace, every word clear, ending the sentence fully. No pauses at the start or end.${how} The line: ${line}` }] }],
+        contents: [{ parts: [{ text: mood
+          ? `Act this line of a TV drama as ${v.style}, sounding ${mood.slice(0, 40)}, natural and believable like a Nollywood actor, at a natural pace, every word clear, ending the sentence fully. No pauses at the start or end.${how} The line: ${line}`
+          : `Read this line as ${v.style}, a professional TV-commercial voice-over artist: calm, confident and warm, at a natural, unhurried pace, every word clear, ending the sentence fully. No pauses at the start or end.${how} The line: ${line}` }] }],
         generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: v.name } } } },
       }),
       signal: AbortSignal.timeout(30000),

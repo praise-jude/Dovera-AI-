@@ -58,7 +58,7 @@ Instagram captions (1–3 short lines, emojis allowed) with 5–10 hashtags each
 Use only facts from the idea (prices, names, website); never invent prices, phone numbers or claims.
 Answer with JSON only.`;
 
-const SCHEMA = {
+export const SCHEMA = {
   type: "OBJECT",
   properties: {
     title: { type: "STRING" },

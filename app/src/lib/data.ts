@@ -102,6 +102,7 @@ export const VERSIONS = [
 export const SCREEN_META: Record<string, { title: string; subtitle: string }> = {
   home: { title: "VIDORA AI", subtitle: "AI adverts from one idea" },
   director: { title: "VIDORA Director", subtitle: "Building your plan" },
+  series: { title: "VIDORA Series", subtitle: "Short dramas that grow your page" },
   storyboard: { title: "Storyboard", subtitle: "Aurora Skincare · draft" },
   scene: { title: "Scene 2 · Main Action", subtitle: "Hero product reveal" },
   character: { title: "Character Lock", subtitle: "Reuse a face across scenes" },

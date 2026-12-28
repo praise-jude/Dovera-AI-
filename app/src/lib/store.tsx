@@ -72,6 +72,7 @@ interface Store extends ViewState {
   setDirectorIdea: (idea: string) => void;
   setCredits: (credits: number) => void;
   startDirector: (input: api.DirectorRenderInput) => Promise<void>;
+  startEpisode: (seriesId: string, input: api.EpisodeRenderInput) => Promise<void>;
   startRefilm: (input: { jobId: string; scene: number; shot: string; caption: string; voice: string }) => Promise<void>;
   startResize: (jobId: string, ratio: api.AdvertRatio) => Promise<void>;
   showJobResult: (jobId: string, resultAssetId: string) => void;
@@ -366,6 +367,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  // A series episode: filmed like a Director advert, with the cast's faces and voices.
+  const startEpisode = useCallback(async (seriesId: string, input: api.EpisodeRenderInput) => {
+    setState((s) => ({ ...s, prog: 0, realJobId: null, realPending: true, realError: null, realResultUrl: null, realResultExpandedPrompt: null, realResultSeed: null, realPosts: input.posts ?? null, realStatusMessage: `Sending Part ${input.part}`, prevScreen: s.screen, screen: "generating" }));
+    try {
+      await api.ensureAuth();
+      const { job, projectId } = await api.renderEpisode(seriesId, input);
+      setState((s) => ({ ...s, realProjectId: projectId, realJobId: job.id, realJobType: "TEXT_TO_VIDEO", realPending: false }));
+    } catch (err) {
+      setState((s) => ({ ...s, realPending: false, realError: err instanceof api.ApiError ? err.message : "Couldn't start this episode. Please try again." }));
+    }
+  }, []);
+
   // Re-film one scene: a new version of the same advert, made in the same project.
   const startRefilm = useCallback(async (input: { jobId: string; scene: number; shot: string; caption: string; voice: string }) => {
     setState((s) => ({ ...s, prog: 0, realJobId: null, realPending: true, realError: null, realResultUrl: null, realResultExpandedPrompt: null, realResultSeed: null, realStatusMessage: `Re-filming scene ${input.scene + 1}`, prevScreen: "result", screen: "generating" }));
@@ -594,6 +607,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setDirectorIdea,
     setCredits,
     startDirector,
+    startEpisode,
     startRefilm,
     startResize,
     showJobResult,

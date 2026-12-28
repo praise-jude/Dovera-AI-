@@ -38,6 +38,12 @@ export function Home() {
         ))}
       </div>
 
+      <button className="real-cta" style={{ width: "100%", marginTop: 14, textAlign: "left" }} onClick={() => go("series")}>
+        <div className="real-badge"><span className="real-badge-dot" /> New</div>
+        <div className="real-cta-title">🎬 Short drama series</div>
+        <div className="real-cta-meta">Nollywood-style parts of up to 2 minutes with the same characters every time — made to win followers on TikTok, Facebook and YouTube.</div>
+      </button>
+
       <div className="real-cta-row">
         <button className="real-cta" onClick={() => go("slideshow")}>
           <div className="real-badge"><span className="real-badge-dot" /> Real generation</div>

@@ -1,6 +1,7 @@
 export type Screen =
   | "home"
   | "director"
+  | "series"
   | "storyboard"
   | "scene"
   | "character"

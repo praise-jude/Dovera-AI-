@@ -14,6 +14,7 @@ import { brandRouter } from "./routes/brand.js";
 import { adminRouter } from "./routes/admin.js";
 import { referralRouter } from "./routes/referral.js";
 import { socialRouter } from "./routes/social.js";
+import { seriesRouter } from "./routes/series.js";
 import { startAutopost } from "./worker/autopost.js";
 import { startFalWatch } from "./lib/falBalance.js";
 import { existsSync } from "node:fs";
@@ -50,6 +51,7 @@ api.use("/brand", brandRouter);
 api.use("/admin", adminRouter);
 api.use("/referral", referralRouter);
 api.use("/social", socialRouter);
+api.use("/series", seriesRouter);
 
 api.use((req, res) => {
   res.status(404).json({ error: "Not found." });

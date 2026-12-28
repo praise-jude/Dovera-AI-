@@ -2,7 +2,7 @@ import ffmpegPath from "@ffmpeg-installer/ffmpeg";
 import ffmpeg from "fluent-ffmpeg";
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { chmod, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -10,11 +10,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { db } from "../db.js";
 import { downloadToLocalFile, storagePathFor, uploadLocalFile } from "../lib/storage.js";
-import { createTalkingPhotoTask, FalError, getTaskResult, getTaskStatus, type FalResolution, type FalTaskHandle } from "../lib/fal.js";
+import { createTalkingPhotoTask, FalError, getTaskResult, getTaskStatus, sceneWithCharacters, type FalResolution, type FalTaskHandle } from "../lib/fal.js";
+import { scenePicturePrompt, type CastMember } from "../lib/series.js";
 import { shareFile, unshareFiles } from "../lib/sharedMedia.js";
 import { SCENE_SECONDS, type PlatformPosts, type Scene } from "../lib/planner.js";
 import { generateViaFal, UserFacingError } from "./textToVideo.js";
-import { speak, type VoiceId } from "../lib/voice.js";
+import { speak, type CastVoiceId, type VoiceId } from "../lib/voice.js";
 import type { LangId } from "../lib/languages.js";
 
 // VIDORA Director: a shot list becomes one advert. Each scene is a real AI video clip from fal.ai, made one after the
@@ -32,7 +33,7 @@ export interface DirectorParams {
   director: true;
   idea: string;
   title: string;
-  scenes: Scene[];
+  scenes: (Scene & { speaker?: string; cast?: string[]; mood?: string })[];
   ratio: "9:16" | "16:9" | "1:1";
   resolution?: FalResolution;
   endCard?: { text: string; sub?: string; brandImage?: string };
@@ -47,12 +48,15 @@ export interface DirectorParams {
   kept?: KeptScene[]; // every scene of the finished advert, saved so one scene can be re-filmed later
   refilm?: { scene: number; fromJobId: string }; // film only this scene again; the others come from `kept`
   resize?: { fromJobId: string }; // the same advert in another shape: every scene comes from `kept`, nothing is filmed
+  // A series episode: the cast (face pictures and voices), its part number, and the price of a scene where a character
+  // speaks on camera (creditsTalk) or is just in the shot (creditsCast).
+  series?: { seriesId: string; title: string; part: number; cast: CastMember[]; creditsTalk: number; creditsCast: number };
 }
 
 // One scene of a finished advert, kept in storage: its clip and its fitted voice line (lipSync: said on camera,
 // so the voice starts with the scene; otherwise it's voice-over that starts a moment in).
 // ratio: the shape the clip was filmed in (missing on adverts kept before sizes existed: the advert's own shape).
-export interface KeptScene { clip: string; voice?: string; lipSync?: boolean; shot: string; caption: string; line: string; presenter?: boolean; ratio?: DirectorParams["ratio"] }
+export interface KeptScene { clip: string; voice?: string; lipSync?: boolean; shot: string; caption: string; line: string; presenter?: boolean; ratio?: DirectorParams["ratio"]; speaker?: string; cast?: string[]; mood?: string }
 
 const SIZE: Record<DirectorParams["ratio"], { w: number; h: number }> = { "9:16": { w: 720, h: 1280 }, "16:9": { w: 1280, h: 720 }, "1:1": { w: 1080, h: 1080 } };
 const END_SECONDS = 3;
@@ -128,6 +132,16 @@ export function joinGraph(n: number, sz: { w: number; h: number }, captions: Cap
     parts.push(`[joined][logo]overlay=W-w-${m}:${m}:shortest=1:enable='lt(t,${n * SCENE_SECONDS})'[out]`);
   } else parts.push(`${labels.join("")}concat=n=${labels.length}:v=1:a=0[out]`);
   return parts.join(";");
+}
+
+// A series episode's labels over the joined picture: "TITLE · PART n" for the first 2.8 s and a small "AI-generated"
+// mark in the corner all the way through. badgeFile and aiFile hold the two texts.
+export function seriesLabels(graph: string, sz: { w: number; h: number }, title: string, badgeFile: string, aiFile: string): string {
+  const small = Math.round(Math.min(sz.w, sz.h) * 0.03), big = Math.round(Math.min(sz.w, sz.h) * 0.05);
+  const font = filterPath(FONT_PATH);
+  return graph.replace(/\[out\]$/, "[pre]") +
+    `;[pre]drawtext=fontfile='${font}':textfile='${filterPath(badgeFile)}':expansion=none:fontcolor=white:fontsize=${fitSize(Math.min(30, title.length) + 9, sz.w, big)}:box=1:boxcolor=0xC4643F@0.92:boxborderw=${Math.round(big * 0.4)}:x=(w-text_w)/2:y=h*0.07:enable='lt(t,2.8)'` +
+    `,drawtext=fontfile='${font}':textfile='${filterPath(aiFile)}':expansion=none:fontcolor=white@0.85:fontsize=${small}:box=1:boxcolor=black@0.35:boxborderw=${Math.round(small * 0.4)}:x=w*0.03:y=h-text_h-h*0.025[out]`;
 }
 
 // The sound: each scene's own sound (the video maker films sound with the picture; softer under a voice line), music
@@ -239,6 +253,64 @@ export async function runDirectorJob(jobId: string): Promise<void> {
       await preparePhoto(src, jpg, sz);
       const s = await shareFile(jpg, "jpg"); shared.push(s.name); photoUrl = s.url;
     }
+    // Series: every character's face picture gets a short-lived link for fal (only when a scene with them is filmed).
+    const faces = new Map<string, string>();
+    const castOf = (id?: string) => p.series?.cast.find((c) => c.id === id);
+    if (p.series && p.scenes.some((s, i) => filming(i) && ((s.cast?.length ?? 0) > 0 || s.speaker))) {
+      for (const c of p.series.cast) {
+        const a = await db.asset.findFirst({ where: { id: c.faceAssetId, userId, kind: "IMAGE" } });
+        if (!a) continue;
+        const src = join(workDir, `face-${c.id}-src`), jpg = join(workDir, `face-${c.id}.jpg`);
+        try {
+          await downloadToLocalFile(a.storagePath, src);
+          await new Promise<void>((res, rej) => ffmpeg(src).outputOptions(["-vf", "scale='min(1024,iw)':-2", "-frames:v 1", "-q:v 3"]).output(jpg).on("end", () => res()).on("error", rej).run());
+          const sh = await shareFile(jpg, "jpg"); shared.push(sh.name); faces.set(c.id, sh.url);
+        } catch (err) { console.error(`[director ${jobId}] face ${c.id}:`, err); }
+      }
+    }
+    // A series scene: a picture of the scene with the characters' own faces, then either the speaker says their line on
+    // camera (lips moving, in their own voice and mood) or the picture is filmed. null: film it the normal way.
+    const seriesOne = async (i: number): Promise<Clip | null> => {
+      const sc = p.scenes[i];
+      const speaker = sc.voice?.trim() ? castOf(sc.speaker) : undefined;
+      const people = [...new Set([...(speaker ? [speaker.id] : []), ...(sc.cast ?? [])])].map(castOf).filter((c): c is CastMember => !!c && faces.has(c.id)).slice(0, 3);
+      if (!people.length) return null;
+      let still: string | null = null;
+      for (let attempt = 0; attempt < 2 && !still; attempt++) {
+        try { still = await sceneWithCharacters(people.map((c) => faces.get(c.id)!), scenePicturePrompt(sc.shot, people, speaker && faces.has(speaker.id) ? speaker : undefined), p.ratio); }
+        catch (err) { console.error(`[director ${jobId}] scene ${i + 1} picture:`, err); if (isStopError(err)) throw err; }
+      }
+      if (!still) return null;
+      const res4 = p.resolution === "480p" || !p.resolution ? "480p" : "720p";
+      let voiceFile: string | undefined;
+      if (speaker) {
+        try {
+          const raw = join(workDir, `voice-${i}-raw.wav`), fit = join(workDir, `voice-${i}.wav`), full = join(workDir, `pres-${i}.wav`);
+          await writeFile(raw, await speak(sc.voice, speaker.voice as CastVoiceId, fetch, p.language ?? "en", sc.mood || "natural"));
+          await fitVoice(raw, fit); voiceFile = fit;
+          if (faces.has(speaker.id)) {
+            await padTo(fit, full, SCENE_SECONDS);
+            const snd = await shareFile(full, "wav"); shared.push(snd.name);
+            const url = await waitForFal(await createTalkingPhotoTask({ imageUrl: still, audioUrl: snd.url, resolution: res4 }));
+            const got = await fetch(url);
+            if (got.ok) {
+              const file = join(workDir, `scene-${i}.mp4`);
+              await writeFile(file, Buffer.from(await got.arrayBuffer()));
+              return { file, caption: sc.caption, voice: sc.voice, voiceFile: fit, lipSync: true, cost: p.series!.creditsTalk, ratio: p.ratio };
+            }
+          }
+        } catch (err) { console.error(`[director ${jobId}] scene ${i + 1} talking:`, err); if (isStopError(err)) throw err; }
+      }
+      // Not said on camera: the scene picture is filmed, and the line (if any) is heard over it.
+      try {
+        const url = (await generateViaFal(jobId, "image", { prompt: sc.shot, imageUrl: still, duration: SCENE_SECONDS, resolution: p.resolution ?? "480p" })).videoUrl;
+        const got = await fetch(url);
+        if (!got.ok) return null;
+        const file = join(workDir, `scene-${i}.mp4`);
+        await writeFile(file, Buffer.from(await got.arrayBuffer()));
+        return { file, caption: sc.caption, voice: sc.voice ?? "", voiceFile, cost: p.series!.creditsCast, ratio: p.ratio };
+      } catch (err) { console.error(`[director ${jobId}] scene ${i + 1} filming the picture:`, err); if (isStopError(err)) throw err; return null; }
+    };
     const presentOne = async (i: number): Promise<Clip> => {
       const sc = p.scenes[i];
       const raw = join(workDir, `voice-${i}-raw.wav`), fit = join(workDir, `voice-${i}.wav`), full = join(workDir, `pres-${i}.wav`);
@@ -277,6 +349,17 @@ export async function runDirectorJob(jobId: string): Promise<void> {
     const filmOne = async (i: number) => {
       const sc = p.scenes[i];
       if (!filming(i)) return;
+      if (p.series) {
+        let c: Clip | null = null;
+        try { c = await seriesOne(i); } catch (err) {
+          if (isStopError(err)) throw new UserFacingError("The video service can't take orders right now. Your credits were given back — please try again later.");
+        }
+        if (c) {
+          clips[i] = c; done++;
+          await setJob(jobId, { status: "GENERATING", progress: Math.round(5 + (done / p.scenes.length) * 80), statusMessage: `Filmed ${done} of ${p.scenes.length} scenes` }).catch(() => {});
+          return;
+        }
+      }
       // A presenter scene is tried twice; if the photo can't be made to speak, the scene is filmed the normal way
       // (at the normal price) and its line is read as voice-over.
       if (sc.presenter && photoUrl && sc.voice.trim()) {
@@ -368,8 +451,10 @@ export async function runDirectorJob(jobId: string): Promise<void> {
     const voiceFiles: { file: string; start: number }[] = [];
     let voiceMissed = 0;
     // (Not for another size: it is the same advert, so a line that couldn't be voiced before stays out.)
-    if (p.voice && !p.resize) {
+    if ((p.voice || p.series) && !p.resize) {
       await setJob(jobId, { status: "EXPORTING", progress: 89, statusMessage: "Recording the voice-over" }).catch(() => {});
+      // (A series line is said in its character's own voice; made[] and the scenes line up except when re-filming.)
+      const sceneOf = (m: Clip) => p.scenes[clips.indexOf(m)] ?? p.scenes[made.indexOf(m)];
       const lines = made.map((m, i) => ({ i, text: m.voiceFile ? "" : m.voice.trim() })).filter((l) => l.text);
       let k = 0;
       await Promise.all(Array.from({ length: Math.min(2, lines.length) }, async () => {
@@ -377,7 +462,9 @@ export async function runDirectorJob(jobId: string): Promise<void> {
           const l = lines[k++];
           try {
             const raw = join(workDir, `vo-${l.i}-raw.wav`), fit = join(workDir, `vo-${l.i}.wav`);
-            await writeFile(raw, await speak(l.text, p.voice!, fetch, p.language ?? "en"));
+            const sc = sceneOf(made[l.i]);
+            const who = p.series ? p.series.cast.find((c) => c.id === sc?.speaker) : undefined;
+            await writeFile(raw, await speak(l.text, who ? (who.voice as CastVoiceId) : p.voice!, fetch, p.language ?? "en", who ? sc?.mood || "natural" : ""));
             await fitVoice(raw, fit);
             made[l.i].voiceFile = fit;
           } catch (err) { voiceMissed++; console.error(`[director ${jobId}] voice line ${l.i + 1}:`, err); }
@@ -406,6 +493,13 @@ export async function runDirectorJob(jobId: string): Promise<void> {
       if (logoBig) cmd.input(logoBig).inputOptions(["-loop 1", "-framerate 30", `-t ${END_SECONDS}`]);
       const brand: BrandStyle | undefined = p.brand ? { look: brandLook(p.brand.color), logo: logoIn, endColor: p.brand.color, endLogo: endLogoIn } : undefined;
       let graph = joinGraph(made.length, sz, capFiles, end, brand, made.map((m) => m.ratio !== p.ratio));
+      // A series episode: "PART n" at the start (viewers know it's a series) and a small "AI-generated" label all the
+      // way through (TikTok, Facebook and YouTube ask for AI videos to be labelled).
+      if (p.series) {
+        const badge = join(workDir, "part.txt"), ai = join(workDir, "ai.txt");
+        writeFileSync(badge, `${p.series.title.slice(0, 30)} · PART ${p.series.part}`); writeFileSync(ai, "AI-generated");
+        graph = seriesLabels(graph, sz, p.series.title, badge, ai);
+      }
       const maps = ["-map [out]"];
       const mi = made.length + (endImage ? 1 : 0);
       const firstVoice = mi + (music ? 1 : 0);
@@ -444,7 +538,8 @@ export async function runDirectorJob(jobId: string): Promise<void> {
         if (!m.keptClip) await uploadLocalFile(clip, m.file, "video/mp4");
         let voice = m.keptVoice;
         if (!voice && m.voiceFile) { voice = storagePathFor(userId, `scenes/${randomUUID()}.wav`); await uploadLocalFile(voice, m.voiceFile, "audio/wav"); }
-        kept.push({ clip, ...(voice ? { voice } : {}), ...(m.lipSync ? { lipSync: true, presenter: true } : {}), shot: sc.shot, caption: m.caption, line: m.voice, ratio: m.ratio });
+        kept.push({ clip, ...(voice ? { voice } : {}), ...(m.lipSync ? { lipSync: true, presenter: true } : {}), shot: sc.shot, caption: m.caption, line: m.voice, ratio: m.ratio,
+          ...(sc.speaker ? { speaker: sc.speaker } : {}), ...(sc.cast?.length ? { cast: sc.cast } : {}), ...(sc.mood ? { mood: sc.mood } : {}) });
       }
     } catch (err) { kept = undefined; console.error(`[director ${jobId}] keeping scenes:`, err); }
     const charged = made.reduce((sum, m) => sum + m.cost, 0);

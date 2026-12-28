@@ -179,3 +179,51 @@ export interface FalResult {
 export async function getTaskResult(responseUrl: string): Promise<FalResult> {
   return falFetch<FalResult>(responseUrl, { method: "GET" });
 }
+
+// ---------- Pictures for series (drama) episodes ----------
+// FLUX Kontext puts the SAME person (from their face picture) into a new scene, so a character looks alike in every
+// scene and every episode; the picture is then filmed (image to video) or made to speak (Fabric). $0.04 a picture, and
+// the multi version takes up to 4 face pictures for a scene with several characters. FLUX 1.1 [pro] makes an AI face
+// for a made-up character (about $0.04).
+export type ImageRatio = "9:16" | "16:9" | "1:1" | "3:4";
+const KONTEXT = "fal-ai/flux-pro/kontext";
+const KONTEXT_MULTI = "fal-ai/flux-pro/kontext/multi";
+const FACE_MODEL = "fal-ai/flux-pro/v1.1";
+const IMAGE_SAFE = " Photorealistic, natural light, family-friendly; everyone fully and modestly dressed; no text or letters in the picture.";
+
+async function waitForImage(task: { status_url: string; response_url: string }, maxMs = 3 * 60 * 1000): Promise<string> {
+  const started = Date.now();
+  while (Date.now() - started < maxMs) {
+    await new Promise((r) => setTimeout(r, 3000));
+    const s = await getTaskStatus(task.status_url);
+    if (s.status === "COMPLETED") {
+      const r = await falFetch<{ images?: { url: string }[]; has_nsfw_concepts?: boolean[] }>(task.response_url, { method: "GET" });
+      if (r.has_nsfw_concepts?.some(Boolean)) throw new FalError("the picture was blocked by the safety check", 422);
+      const url = r.images?.[0]?.url;
+      if (!url) throw new FalError("fal returned no picture", 502);
+      return url;
+    }
+    if (s.error) throw new FalError(s.error, 502);
+  }
+  throw new FalError("the picture took too long", 504);
+}
+
+// A scene picture with these characters in it (their face pictures, 1 to 4), as the prompt describes.
+export async function sceneWithCharacters(faceUrls: string[], prompt: string, ratio: ImageRatio): Promise<string> {
+  const multi = faceUrls.length > 1;
+  const body = {
+    prompt: (needsCast(prompt) ? prompt + CAST : prompt) + IMAGE_SAFE,
+    ...(multi ? { image_urls: faceUrls.slice(0, 4) } : { image_url: faceUrls[0] }),
+    aspect_ratio: ratio, output_format: "jpeg", safety_tolerance: "2", num_images: 1,
+  };
+  const task = await falFetch<{ status_url: string; response_url: string }>(`${BASE_URL}/${multi ? KONTEXT_MULTI : KONTEXT}`, { method: "POST", body: JSON.stringify(body) });
+  return waitForImage(task);
+}
+
+// A made-up character's face: a head-and-shoulders portrait from a description.
+export async function makeFace(description: string): Promise<string> {
+  const prompt = `Head-and-shoulders portrait photo of ${description}, looking at the camera, neutral background, soft even light, sharp focus on the face.`;
+  const body = { prompt: (needsCast(prompt) ? prompt + CAST : prompt) + IMAGE_SAFE, image_size: { width: 768, height: 1024 }, output_format: "jpeg", safety_tolerance: "2", num_images: 1 };
+  const task = await falFetch<{ status_url: string; response_url: string }>(`${BASE_URL}/${FACE_MODEL}`, { method: "POST", body: JSON.stringify(body) });
+  return waitForImage(task);
+}
