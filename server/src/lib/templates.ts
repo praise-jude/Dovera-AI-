@@ -102,10 +102,10 @@ export const TEMPLATES: Template[] = [
     id: "tech", label: "Tech & web services", emoji: "💻", offerHint: "websites, hosting and business email", tags: ["tech", "website", "smallbusiness", "naijatech"],
     scenes: [
       { shot: `A stressed Nigerian shop owner looking at a slow, frozen laptop at her desk in {city}, then sighing, soft window light, close-up. ${LOOK}.`, caption: "Is your business online?", voice: "Is your business ready for the internet?" },
-      { shot: `A focused young Nigerian developer working on a laptop in a bright modern office, abstract glowing lines on screen, slow dolly-in. ${LOOK}.`, caption: "{offer}", voice: "We do {offer}." },
+      { shot: `A focused young Nigerian developer working on a laptop in a bright modern office, abstract glowing lines on screen, slow dolly-in. ${LOOK}.`, caption: "{offer}", voice: "We take care of {offer} for you." },
       { shot: `The shop owner now smiling as customers' orders arrive on her phone, pleased, medium shot, warm light. ${LOOK}.`, caption: "More customers online", voice: "Bring in more customers, day and night." },
       { shot: `A friendly support agent with a headset helping a client on a video call, clean office, handheld shot. ${LOOK}.`, caption: "Real support, fast", voice: "Real people, fast support." },
-      { shot: `Wide shot of a young, diverse Nigerian tech team high-fiving in a modern office with city views, golden hour. ${LOOK}.`, caption: "{name}", voice: "{name}, technology made simple." },
+      { shot: `Wide shot of a young Black Nigerian tech team high-fiving in a modern office with city views, golden hour. ${LOOK}.`, caption: "{name}", voice: "{name}, technology made simple." },
       { shot: `A confident business owner closing her laptop and smiling at the camera in her shop, slow push-in. ${LOOK}.`, caption: "Get started: {contact}", voice: "Get started today at {contact}." },
     ],
   },
@@ -127,7 +127,7 @@ export const TEMPLATES: Template[] = [
       { shot: `A focused young Nigerian developer coding on two screens in a bright modern studio, abstract colourful app layouts on the screens, slow dolly-in. ${LOOK}.`, caption: "{offer}", voice: "We build {offer}." },
       { shot: `A product team sketching app screens on a glass wall with sticky notes, collaborating and smiling, handheld shot. ${LOOK}.`, caption: "Designed around you", voice: "Designed around how you work." },
       { shot: `The business owner now tapping through a clean app on her phone while customers are served quickly in her shop, warm light, medium shot. ${LOOK}.`, caption: "Work faster, sell more", voice: "Work faster and serve more customers." },
-      { shot: `Wide shot of a young, diverse Nigerian tech team celebrating a launch around a laptop in a modern office at sunset. ${LOOK}.`, caption: "{name}", voice: "{name}, we build what you need." },
+      { shot: `Wide shot of a young Black Nigerian tech team celebrating a launch around a laptop in a modern office at sunset. ${LOOK}.`, caption: "{name}", voice: "{name}, we build what you need." },
       { shot: `A smiling lead developer turning from her laptop to the camera in a bright office, slow push-in. ${LOOK}.`, caption: "Let's build it: {contact}", voice: "Tell us your idea on {contact}." },
     ],
   },
@@ -213,6 +213,15 @@ export const TEMPLATES: Template[] = [
 export const templateList = () => TEMPLATES.map((t) => ({ id: t.id, label: t.label, emoji: t.emoji, offerHint: t.offerHint }));
 
 const fill = (s: string, f: TemplateFields) => s.replace(/\{(name|offer|city|contact)\}/g, (_m, k: keyof TemplateFields) => f[k]);
+// What the narrator says for the contact: a website as words, never a phone number or email read out (they sound
+// robotic and are hard to catch; the caption shows them).
+export function spokenContact(c: string): string {
+  const t = c.trim();
+  if (/@/.test(t)) return "the email on your screen";
+  if (/^[+\d][\d\s()-]{6,}$/.test(t)) return "the number on your screen";
+  return t.replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/.*$/, "").replace(/\./g, " dot ");
+}
+const say = (s: string, f: TemplateFields) => fill(s, { ...f, contact: spokenContact(f.contact) });
 // A line with an empty box in it reads badly ("Call us on ."), so it is replaced with a plain one.
 const usable = (s: string, f: TemplateFields) => !/\{contact\}/.test(s) || !!f.contact;
 
@@ -239,7 +248,7 @@ export async function templatePlan(id: string, f: TemplateFields, seconds: numbe
   const scenes = order.map((i) => {
     const s = t.scenes[i];
     if (!usable(s.caption, fields) || !usable(s.voice, fields)) return { shot: fill(s.shot, fields), caption: fields.name, voice: `${fields.name}. Visit us today.` };
-    return { shot: fill(s.shot, fields), caption: fill(s.caption, fields), voice: fill(s.voice, fields) };
+    return { shot: fill(s.shot, fields), caption: fill(s.caption, fields), voice: say(s.voice, fields) };
   });
   const cityTag = city.replace(/[^a-z0-9]/gi, "").toLowerCase();
   const nameTag = fields.name.replace(/[^a-z0-9]/gi, "");

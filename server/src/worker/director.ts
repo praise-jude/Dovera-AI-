@@ -167,7 +167,8 @@ export function hasAudio(file: string): Promise<boolean> {
   return new Promise((res) => execFile(ffmpegPath.path, ["-hide_banner", "-i", file], (_e, _o, err) => res(/Stream #\S+.*Audio:/.test(String(err)))));
 }
 
-// A voice line cut to its scene: silence trimmed off both ends, sped up (at most 1.4x) when it runs past the slot.
+// A voice line cut to its scene: silence trimmed off both ends, sped up a little (at most 1.15x, more sounds rushed)
+// when it runs past the slot.
 const VOICE_SLOT = SCENE_SECONDS - 0.3;
 async function fitVoice(input: string, output: string): Promise<number> {
   const trimmed = output.replace(/\.wav$/, "-t.wav");
@@ -177,7 +178,7 @@ async function fitVoice(input: string, output: string): Promise<number> {
   await run(input, trimmed, strip);
   const secs = ((await stat(trimmed)).size - 44) / (24000 * 2);
   if (secs < 0.3) throw new Error("voice line came back silent");
-  const speed = secs > VOICE_SLOT ? Math.min(1.4, secs / VOICE_SLOT) : 1;
+  const speed = secs > VOICE_SLOT ? Math.min(1.15, secs / VOICE_SLOT) : 1;
   await run(trimmed, output, `atempo=${speed.toFixed(3)},atrim=duration=${VOICE_SLOT},afade=t=out:st=${VOICE_SLOT - 0.15}:d=0.15`);
   return Math.min(VOICE_SLOT, secs / speed);
 }

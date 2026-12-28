@@ -36,7 +36,8 @@ const planSchema = z.object({
   template: z.object({
     id: z.string().max(30),
     name: z.string().trim().min(2, "Write your business name.").max(40, "Keep the business name under 40 characters."),
-    offer: z.string().trim().min(3, "Write what you sell or offer.").max(120, "Keep what you offer under 120 characters."),
+    offer: z.string().trim().min(3, "Write what you sell or offer.").max(120, "Keep what you offer under 120 characters.")
+      .refine((s) => !/@|\b\d{7,}\b|\.(com|ng|net|org)\b/i.test(s), "Write what you sell here (e.g. web hosting and business email). Your email, phone or website goes in the last box."),
     city: z.string().trim().max(30).default("Lagos"),
     contact: z.string().trim().max(40, "Keep the phone or website under 40 characters.").default(""),
   }).optional(),

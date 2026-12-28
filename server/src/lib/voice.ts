@@ -24,11 +24,20 @@ export function pcmToWav(pcm: Buffer, rate = 24000, channels = 1): Buffer {
   return Buffer.concat([h, pcm]);
 }
 
+// Written forms a narrator would stumble on: "royalmancloud.com" is said "royalmancloud dot com", an email
+// "info at royalmancloud dot com", and a phone number in groups ("0803, 630, 5562").
+export function sayable(text: string): string {
+  return text
+    .replace(/\b([\w.+-]+)@([\w-]+(?:\.[\w-]+)+)\b/g, (_m, u: string, d: string) => `${u.replace(/\./g, " dot ")} at ${d.replace(/\./g, " dot ")}`)
+    .replace(/\b(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|ng|net|org|io|africa|co))\b/gi, (_m, d: string) => d.replace(/\./g, " dot "))
+    .replace(/(\+?\d[\d\s-]{9,}\d)/g, (m) => { const d = m.replace(/\D/g, ""); return d.length === 11 ? `${d.slice(0, 4)}, ${d.slice(4, 7)}, ${d.slice(7)}` : m; });
+}
+
 export async function speak(text: string, voice: VoiceId, fetchImpl: typeof fetch = fetch, lang: LangId = "en"): Promise<Buffer> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("no Gemini key for voice-over");
   const v = VOICES[voice] ?? VOICES.deep;
-  const line = text.trim().slice(0, 300);
+  const line = sayable(text.trim()).slice(0, 300);
   if (!line) throw new Error("empty line");
   let last = "";
   // Igbo is only spoken by the full Flash voice model, so Flash-Lite is skipped for it.
@@ -39,7 +48,7 @@ export async function speak(text: string, voice: VoiceId, fetchImpl: typeof fetc
       method: "POST",
       headers: { "x-goog-api-key": key, "content-type": "application/json" },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: `Read this advert line as ${v.style}, a professional advert narrator, at a brisk, lively pace with no pauses at the start or end.${how} The line: ${line}` }] }],
+        contents: [{ parts: [{ text: `Read this line as ${v.style}, a professional TV-commercial voice-over artist: calm, confident and warm, at a natural, unhurried pace, every word clear, ending the sentence fully. No pauses at the start or end.${how} The line: ${line}` }] }],
         generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: v.name } } } },
       }),
       signal: AbortSignal.timeout(30000),

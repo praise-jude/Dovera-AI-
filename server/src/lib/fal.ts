@@ -70,13 +70,23 @@ const SAFE_NEGATIVE =
   "distorted face, extra fingers, blurry, low quality, watermark, text, letters";
 const SAFE_SUFFIX = " Family-friendly business commercial; everyone is fully and modestly dressed.";
 
+// Vidora films adverts for Nigerian businesses. "Nigerian" alone is a weak hint to the video model, which then fills
+// scenes with white actors, so a scene with people says they are Black Nigerians, unless the prompt already asks for
+// a particular look (then the customer's choice is kept).
+const PEOPLE = /\b(man|men|woman|women|person|people|team|staff|worker|owner|developer|engineer|agent|customer|client|family|child|children|kid|boy|girl|couple|mother|father|chef|doctor|nurse|student|teacher|presenter|businessman|businesswoman|entrepreneur|colleague|manager|crowd|guest|shopper|trader|farmer|driver|mechanic|stylist|barber|he|she|they)\b/i;
+const LOOK_GIVEN = /\b(black|african|white|caucasian|european|asian|chinese|japanese|korean|indian|arab|latino|hispanic|dark[- ]skinned|light[- ]skinned|brown skin)\b/i;
+const CAST = " Every person in the shot is a Black Nigerian with dark brown skin.";
+export const needsCast = (prompt: string) => PEOPLE.test(prompt) && !LOOK_GIVEN.test(prompt);
+
 export function safePrompt(prompt: string): string {
   const p = prompt.trim();
   if (p.endsWith(SAFE_SUFFIX.trim())) return p;
-  return (/[.!?]$/.test(p) ? p : p + ".") + SAFE_SUFFIX;
+  const cast = needsCast(p) ? CAST : "";
+  return (/[.!?]$/.test(p) ? p : p + ".") + cast + SAFE_SUFFIX;
 }
-export function safeNegative(neg?: string): string {
-  return neg && neg.trim() ? `${neg.trim()}, ${SAFE_NEGATIVE}` : SAFE_NEGATIVE;
+export function safeNegative(neg?: string, prompt = ""): string {
+  const base = needsCast(prompt) || /\b(black|african)\b/i.test(prompt) ? `${SAFE_NEGATIVE}, white people, caucasian, european faces` : SAFE_NEGATIVE;
+  return neg && neg.trim() ? `${neg.trim()}, ${base}` : base;
 }
 
 interface FalCommonOpts {
@@ -96,7 +106,7 @@ export async function createTextToVideoTask(
       method: "POST",
       body: JSON.stringify({
         prompt: safePrompt(opts.prompt),
-        negative_prompt: safeNegative(opts.negativePrompt),
+        negative_prompt: safeNegative(opts.negativePrompt, opts.prompt),
         enable_safety_checker: true,
         // Off: fal rewrites the prompt with its own AI otherwise, and that rewrite has filmed a different story
         // (a TV drama instead of a Lagos office) and once a lingerie shoot. Film exactly the scene we wrote.
@@ -120,7 +130,7 @@ export async function createImageToVideoTask(
       method: "POST",
       body: JSON.stringify({
         prompt: safePrompt(opts.prompt),
-        negative_prompt: safeNegative(opts.negativePrompt),
+        negative_prompt: safeNegative(opts.negativePrompt, opts.prompt),
         enable_safety_checker: true,
         // Off: fal rewrites the prompt with its own AI otherwise, and that rewrite has filmed a different story
         // (a TV drama instead of a Lagos office) and once a lingerie shoot. Film exactly the scene we wrote.

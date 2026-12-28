@@ -114,6 +114,7 @@ export function Director() {
     const f = { name: fill.name.trim(), offer: fill.offer.trim(), city: fill.city.trim() || "Lagos", contact: fill.contact.trim() };
     if (tpl && f.name.length < 2) { setErr("Write your business name."); return; }
     if (tpl && f.offer.length < 3) { setErr("Write what you sell or offer."); return; }
+    if (tpl && /@|\b\d{7,}\b|\.(com|ng|net|org)\b/i.test(f.offer)) { setErr("Write what you sell in the second box (e.g. web hosting and business email). Your email, phone or website goes in the last box."); return; }
     const text = tpl ? `Advert for ${f.name}, ${tpl.label.toLowerCase()} in ${f.city}. We offer ${f.offer}.${f.contact ? ` Contact: ${f.contact}.` : ""}` : idea.trim();
     if (text.length < 5) { setErr("Describe your video in a sentence or two."); return; }
     setBusy(true); setErr(""); setDirectorIdea(text);
@@ -181,6 +182,11 @@ export function Director() {
               <p className="plan-row-desc" style={{ whiteSpace: "normal", margin: 0 }}>
                 Up to 30 seconds is written for you straight away; longer adverts are planned by the AI. You can change every scene before filming.
               </p>
+              {idea.trim().length > 40 && (
+                <p className="plan-row-desc" style={{ whiteSpace: "normal", margin: 0, color: "var(--warn, #F5B83D)" }}>
+                  You've written your own story. A template doesn't use it, only these four boxes. To film your story, press “Write my own idea instead”.
+                </p>
+              )}
               <button className="link-btn" style={{ justifySelf: "start" }} onClick={() => setTpl(null)}>✕ Write my own idea instead</button>
             </div>
           </div>

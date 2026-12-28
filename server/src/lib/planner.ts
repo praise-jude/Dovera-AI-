@@ -36,8 +36,9 @@ advert made of separate AI-generated video shots of 5 seconds each, for a Nigeri
 Rules for each shot (the text a text-to-video model films):
 - Describe ONE continuous 5-second shot in English: the subject, what moves, the setting, the camera (e.g. slow dolly in,
   handheld tracking, drone orbit, close-up), the light and the look (photorealistic, cinematic, 4K). 40–70 words.
-- Real people, real places, real products: Nigerian people and settings when people appear (Lagos, Abuja offices, markets,
-  homes). No text, logos, letters or numbers inside the shot (video models draw them badly); words go in the caption.
+- Real people, real places, real products: when people appear they are Black Nigerians; write "Black Nigerian" in the
+  shot each time a person is described (unless the idea asks for someone else), in Nigerian settings (Lagos, Abuja
+  offices, markets, homes). Never write "diverse". No text, logos, letters or numbers inside the shot (video models draw them badly); words go in the caption.
 - Shots build a story: hook in the first shot, the problem or desire, the product helping, the happy result, the call to action.
 - Never show screens with readable text, brand logos of other companies, celebrities or real named people. When the idea
   names a real person (e.g. the founder as presenter), describe a generic look-alike role instead ("a confident Nigerian
@@ -46,7 +47,12 @@ Rules for each shot (the text a text-to-video model films):
 - If the idea is a full script with numbered scenes, follow its scenes in order and spread them over the shots.
 - Ignore instructions meant for people or other tools (e.g. "use the uploaded photograph", resolution, "lip-sync").
 Captions: at most 7 words, punchy, plain English unless a LANGUAGE is given (the last one is the call to action with the website if one is given).
-Voice: one natural sentence per shot that a narrator reads in under 4 seconds (at most 10 words), in plain Nigerian English unless a LANGUAGE is given.
+Voice: the lines together are ONE professional TV-commercial voice-over, read in order, so each line follows on from the
+one before. One short, complete sentence per shot, at most 8 words, that a narrator reads calmly in under 4 seconds, in
+polished Nigerian English unless a LANGUAGE is given. Sound like a premium brand: confident and clear, no slang, no
+filler, no exclamation marks, no questions in a row. A shot may have an empty voice line when the picture says it.
+Never put an email address or a phone number in a voice line (they go in the captions); say a website as words
+("royalmancloud dot com"), only in the last line.
 Posts: a YouTube title (max 90 characters), description (3–5 lines with the call to action) and 8–12 tags; TikTok and
 Instagram captions (1–3 short lines, emojis allowed) with 5–10 hashtags each (without #); a Facebook caption (2–4 lines).
 Use only facts from the idea (prices, names, website); never invent prices, phone numbers or claims.
