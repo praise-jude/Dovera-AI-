@@ -43,7 +43,8 @@ async function usageSince(from: Date) {
   return { videos: done, failed, creditsUsed: c, falDollars: dollarsFor(c) };
 }
 
-adminRouter.get("/overview", async (_req, res) => {
+adminRouter.get("/overview", async (_req, res) => { res.json(await overview()); });
+export async function overview() {
   // Everything at once: the database is far away, so one round trip instead of five.
   const from = since(14);
   const [users, saved, verified, new1, new7, new30, today, week, month, all, use7, use30, running, payers, notPaid7, pays, joins, jobs] = await Promise.all([
@@ -69,7 +70,7 @@ adminRouter.get("/overview", async (_req, res) => {
   for (const u of joins) { const d = days.get(dayKey(u.createdAt)); if (d) d.newUsers++; }
   for (const j of jobs) { const d = days.get(dayKey(j.createdAt)); if (!d) continue; if (j.status === "COMPLETED") { d.videos++; d.falDollars = Math.round((d.falDollars + dollarsFor(j.creditsCharged)) * 100) / 100; } else d.failed++; }
 
-  res.json({
+  return {
     users: { total: users, saved, verified, new1, new7, new30, payers },
     sales: { today, week, month, all, notPaid7 },
     usage: { week: use7, month: use30, running },
@@ -77,8 +78,8 @@ adminRouter.get("/overview", async (_req, res) => {
     services: {
       video: isFalConfigured(), ai: !!process.env.GEMINI_API_KEY, email: mailConfigured(), payments: !!process.env.KORAPAY_SECRET_KEY,
     },
-  });
-});
+  };
+}
 
 adminRouter.get("/payments", async (_req, res) => {
   const list = await db.payment.findMany({ orderBy: { createdAt: "desc" }, take: 50, include: { user: { select: { email: true, id: true } } } });
@@ -188,7 +189,7 @@ const falSchema = z.object({
   lowAt: z.number().min(1).max(100_000).optional(),
   clear: z.boolean().optional(),
 });
-async function falInfo(fresh = false) {
+export async function falInfo(fresh = false) {
   const [b, lowAt, keySet] = await Promise.all([falBalance(fresh), falLowAt(), getSecret("fal_billing_key").then((k) => !!k)]);
   return { ...b, lowAt, low: b.ok && b.balance < lowAt, keySet, topUpUrl: FAL_TOP_UP_URL };
 }
