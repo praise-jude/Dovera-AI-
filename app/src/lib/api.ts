@@ -72,9 +72,32 @@ function resetAuthCache(): void {
   authPromise = null;
 }
 
+// "Open Vidora" on royalmancloud.com arrives with ?rc=<one-time ticket>: it signs in to the Vidora account with the
+// customer's Royalman Cloud email (where their credits are added when they pay from the Royalman wallet).
+function takeRoyalmanTicket(): string | null {
+  try {
+    const url = new URL(window.location.href);
+    const t = url.searchParams.get("rc");
+    if (!t) return null;
+    url.searchParams.delete("rc");
+    window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+    return t;
+  } catch { return null; }
+}
+const royalmanTicket = typeof window !== "undefined" ? takeRoyalmanTicket() : null;
+let ticketTried = false;
+
 export function ensureAuth(): Promise<void> {
   if (authPromise) return authPromise;
   authPromise = (async () => {
+    if (royalmanTicket && !ticketTried) {
+      ticketTried = true;
+      try {
+        const { token } = await request<{ token: string }>("/auth/royalman", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ticket: royalmanTicket }) });
+        setToken(token);
+        return;
+      } catch { /* expired or used: carry on with this device's own sign-in */ }
+    }
     const existing = getToken();
     if (existing) {
       try {
@@ -341,13 +364,11 @@ export async function getMe(): Promise<{ credits: number; isOwner?: boolean; ema
   return request("/auth/me");
 }
 
-// Credit packs paid with Korapay (the royalmancloud.com payment account).
+// Credit packs are paid on royalmancloud.com from the Royalman Cloud wallet (payAt); email is this account's real
+// email, or null for a device account.
 export interface CreditPack { id: string; name: string; credits: number; naira: number; note: string }
-export async function getPacks(): Promise<{ packs: CreditPack[]; credits: number; ready: boolean }> {
+export async function getPacks(): Promise<{ packs: CreditPack[]; credits: number; ready: boolean; payAt: string; email: string | null }> {
   return request("/billing/packs");
-}
-export async function buyCredits(packId: string): Promise<{ checkoutUrl: string; reference: string }> {
-  return request("/billing/buy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ packId }) });
 }
 export async function verifyPayment(reference: string): Promise<{ status: string; creditsAdded: number; inviteBonus?: number; credits: number }> {
   return request(`/billing/verify/${encodeURIComponent(reference)}`);

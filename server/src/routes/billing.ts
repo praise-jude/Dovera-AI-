@@ -1,12 +1,12 @@
 import { Router } from "express";
-import { randomUUID } from "node:crypto";
-import { z } from "zod";
 import { db } from "../db.js";
 import { requireAuth, type AuthedRequest } from "../lib/auth.js";
-import { initializeCharge, isKorapayConfigured, verifyCharge, verifyWebhook } from "../lib/korapay.js";
+import { verifyCharge, verifyWebhook } from "../lib/korapay.js";
 import { rewardReferral } from "../lib/referrals.js";
+import { PAY_AT } from "../lib/royalman.js";
 
-// Credits are bought in packs with Korapay (the royalmancloud.com merchant account). No subscriptions.
+// Credits are bought in packs on royalmancloud.com, paid from the Royalman Cloud wallet (lib/royalman.ts and
+// routes/service.ts). The old Korapay checkout here is closed; its webhook and check stay for any payment already started.
 // One credit pays for 0.2 s of 480p AI video (a 5-second scene is 25 credits at 480p, 50 at 720p, 75 at 1080p);
 // fal.ai costs about $0.01 a credit, so these prices leave room for failed tries and Korapay's fee.
 // The packs can be changed without code: VIDORA_PACKS='[{"id":"starter","credits":100,"naira":3000}, ...]'.
@@ -17,7 +17,7 @@ const DEFAULT_PACKS: Pack[] = [
   { id: "business", name: "Business", credits: 1000, naira: 27000, note: "40 scenes · about 3 minutes of video" },
   { id: "agency", name: "Agency", credits: 3000, naira: 75000, note: "120 scenes · about 10 minutes of video" },
 ];
-function packs(): Pack[] {
+export function packs(): Pack[] {
   try {
     const raw = JSON.parse(process.env.VIDORA_PACKS ?? "null");
     if (Array.isArray(raw) && raw.length) {
@@ -29,7 +29,6 @@ function packs(): Pack[] {
   return DEFAULT_PACKS;
 }
 
-const PUBLIC_URL = (process.env.PUBLIC_URL || process.env.CORS_ORIGIN?.split(",")[0] || "https://vidora.royalmancloud.com").replace(/\/$/, "");
 
 // Gives the credits for a reference once, after Korapay itself says it was paid the right amount. Safe to call any
 // number of times (the browser's return, the webhook, a refresh): only the first successful call adds credits.
@@ -93,33 +92,12 @@ billingRouter.use(requireAuth);
 
 billingRouter.get("/packs", async (req: AuthedRequest, res) => {
   const user = await db.user.findUniqueOrThrow({ where: { id: req.userId! } });
-  res.json({ packs: packs(), credits: user.credits, ready: isKorapayConfigured() });
+  res.json({ packs: packs(), credits: user.credits, ready: true, payAt: PAY_AT, email: user.email.endsWith("@vidora.local") ? null : user.email });
 });
 
-billingRouter.post("/buy", async (req: AuthedRequest, res) => {
-  const body = z.object({ packId: z.string().max(30) }).safeParse(req.body);
-  const pack = body.success ? packs().find((p) => p.id === body.data.packId) : undefined;
-  if (!pack) { res.status(400).json({ error: "Choose a credit pack." }); return; }
-  if (!isKorapayConfigured()) { res.status(503).json({ error: "Payments are being switched on. Please try again shortly." }); return; }
-  const user = await db.user.findUniqueOrThrow({ where: { id: req.userId! } });
-  // Device accounts have a made-up address; Korapay only needs one for the receipt.
-  const email = user.email.endsWith("@vidora.local") ? "info@royalmancloud.com" : user.email;
-  const reference = `vidora_${randomUUID().replace(/-/g, "")}`;
-  const amountKobo = pack.naira * 100;
-  await db.payment.create({ data: { userId: user.id, reference, amountKobo, currency: "NGN", status: "pending", purpose: "credits", raw: { pack: pack.id, credits: pack.credits } } });
-  try {
-    const { checkoutUrl } = await initializeCharge({
-      amountKobo, reference, email,
-      redirectUrl: `${PUBLIC_URL}/?reference=${reference}`,
-      notificationUrl: `${PUBLIC_URL}/api/billing/korapay-webhook`,
-      description: `VIDORA AI: ${pack.credits} credits`,
-    });
-    res.status(201).json({ checkoutUrl, reference });
-  } catch (err) {
-    console.error("[billing] start checkout:", err);
-    await db.payment.update({ where: { reference }, data: { status: "failed" } }).catch(() => {});
-    res.status(502).json({ error: "Couldn't start the payment. Please try again." });
-  }
+billingRouter.post("/buy", async (_req: AuthedRequest, res) => {
+  // Every payment is made on royalmancloud.com now.
+  res.status(410).json({ error: "Credits are bought on royalmancloud.com, from your wallet.", payAt: PAY_AT });
 });
 
 billingRouter.get("/verify/:reference", async (req: AuthedRequest, res) => {

@@ -105,7 +105,7 @@ function Overview({ o, onRefresh }: { o: api.AdminOverview; onRefresh: () => voi
   const s = o.services;
   return (
     <>
-      <div className="section-label" style={{ margin: 0 }}>Money in (paid with Korapay)</div>
+      <div className="section-label" style={{ margin: 0 }}>Money in (paid from the Royalman Cloud wallet)</div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
         <Tile label="Today" value={ngn(o.sales.today.naira)} sub={`${o.sales.today.count} payment(s)`} />
         <Tile label="Last 7 days" value={ngn(o.sales.week.naira)} sub={`${o.sales.week.count} payment(s)`} />

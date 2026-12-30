@@ -5,6 +5,7 @@ import { db } from "../db.js";
 import { signToken, requireAuth, sessionsChanged, type AuthedRequest } from "../lib/auth.js";
 import { checkCode, counter, issueCode } from "../lib/emailCodes.js";
 import { joinWithCode } from "../lib/referrals.js";
+import { readTicket, userForEmail } from "../lib/royalman.js";
 
 export const authRouter = Router();
 
@@ -86,6 +87,22 @@ authRouter.post("/login", async (req, res) => {
     token: signToken(user.id),
     user: { id: user.id, email: user.email, name: user.name, plan: user.plan, credits: user.credits },
   });
+});
+
+// "Open Vidora" on royalmancloud.com: a one-time ticket signed by Royalman Cloud signs the customer in to the Vidora
+// account with their Royalman email (made if it doesn't exist yet). Royalman only gives tickets for confirmed emails.
+const ticketFails = counter(20, 15 * 60 * 1000);
+authRouter.post("/royalman", async (req, res) => {
+  const ik = req.ip ?? "?";
+  if (ticketFails.full(ik)) { res.status(429).json({ error: "Too many tries. Please wait 15 minutes." }); return; }
+  const who = readTicket(String(req.body?.ticket ?? ""));
+  if (!who) {
+    ticketFails.add(ik);
+    res.status(400).json({ error: "That sign-in link has expired. Open Vidora again from your Royalman Cloud account." });
+    return;
+  }
+  const user = await topUpOwner(await userForEmail(who.email, who.name));
+  res.json({ token: signToken(user.id), user: publicUser(user) });
 });
 
 function isDeviceAccount(email: string): boolean {

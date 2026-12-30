@@ -5,14 +5,15 @@ import { useStore } from "../lib/store";
 import { SaveAccountReminder } from "../components/SaveAccount";
 import { InviteFriends } from "../components/InviteFriends";
 
-// Buy credits: packs paid once with Korapay (card, bank transfer or USSD). No subscription.
+// Buy credits: packs are paid on royalmancloud.com from the Royalman Cloud wallet (one place for every payment).
+// The credits go to the Vidora account with the customer's Royalman email, the one "Open Vidora" there signs in to.
 const SUPPORT_EMAIL = "info@royalmancloud.com";
 const SUPPORT_WHATSAPP = "2348036305562"; // 0803 630 5562
 const naira = (n: number) => `₦${n.toLocaleString()}`;
 
 export function Billing() {
   const { go, setCredits } = useStore();
-  const [data, setData] = useState<{ packs: api.CreditPack[]; credits: number; ready: boolean } | null>(null);
+  const [data, setData] = useState<Awaited<ReturnType<typeof api.getPacks>> | null>(null);
   const [owner, setOwner] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -49,16 +50,12 @@ export function Billing() {
     api.ensureAuth().then(() => check(5)).catch(() => setNote(`Couldn't check that payment. If you were charged, contact us at ${SUPPORT_EMAIL}.`)).finally(load);
   }, []);
 
-  const buy = async (pack: api.CreditPack) => {
+  const buy = (pack: api.CreditPack) => {
+    if (!data) return;
     setBusy(pack.id); setError(null);
-    try {
-      await api.ensureAuth();
-      const { checkoutUrl } = await api.buyCredits(pack.id);
-      window.location.href = checkoutUrl;
-    } catch (err) {
-      setBusy(null);
-      setError(err instanceof api.ApiError ? err.message : "Couldn't start the payment. Please try again.");
-    }
+    window.open(`${data.payAt}?pack=${encodeURIComponent(pack.id)}`, "_blank", "noopener");
+    setNote("Finish paying on royalmancloud.com, then come back and tap \"I've paid, refresh\".");
+    setTimeout(() => setBusy(null), 1500);
   };
 
   return (
@@ -89,10 +86,13 @@ export function Billing() {
             ))}
           </div>
           <p className="disclaimer-note" style={{ margin: "10px 2px 0" }}>
-            {data.ready
-              ? "You pay once on Korapay's secure page with a card, bank transfer or USSD. Credits don't expire, and a scene that can't be filmed is given back."
-              : "Payments are being switched on. Please check back shortly."}
+            You pay on royalmancloud.com from your Royalman Cloud wallet (top it up there with a card, bank transfer or USSD).
+            {data.email
+              ? ` Credits go to the Vidora account for the same email as your Royalman Cloud account; this account is ${data.email}.`
+              : " Credits go to the Vidora account for your Royalman Cloud email: after paying, tap Open Vidora AI on royalmancloud.com (My account → Vidora AI video) to come back signed in."}
+            {" "}Credits don't expire, and a scene that can't be filmed is given back.
           </p>
+          <Button variant="secondary" full onClick={() => { setNote(null); load(); }} style={{ marginTop: 10 }}>I've paid, refresh</Button>
         </>
       )}
 
