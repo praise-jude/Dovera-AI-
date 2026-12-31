@@ -50,8 +50,13 @@ Rules for each shot (the text a text-to-video model films):
 - Never show screens with readable text, brand logos of other companies, celebrities or real named people. When the idea
   names a real person (e.g. the founder as presenter), describe a generic look-alike role instead ("a confident Nigerian
   businessman in a navy suit") and keep the SAME description in every shot so the presenter looks consistent.
-- Family-friendly business adverts only: everyone fully and modestly dressed, no romance, no violence.
+- Family-friendly only: everyone fully and modestly dressed, no romance, no violence.
 - If the idea is a full script with numbered scenes, follow its scenes in order and spread them over the shots.
+- If the idea is a STORY (people and events, not a business or product), film it as a short film instead of an advert:
+  follow the story in order, with no product, no call to action and no website. Give each person one full look (age,
+  build, skin, hair, clothes) and repeat that SAME description, with their name, in every shot they are in, so they
+  look the same each time. Mix close-ups, wide shots of the place, and action. The voice lines are a calm storyteller
+  telling the story, and the captions follow the story.
 - Ignore instructions meant for people or other tools (e.g. "use the uploaded photograph", resolution, "lip-sync").
 Captions: at most 7 words, punchy, plain English unless a LANGUAGE is given (the last one is the call to action with the website if one is given).
 Voice: the lines together are ONE professional TV-commercial voice-over, read in order, so each line follows on from the
