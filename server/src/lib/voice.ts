@@ -28,7 +28,26 @@ export const CAST_VOICES = {
 export type CastVoiceId = keyof typeof CAST_VOICES;
 export const CAST_VOICE_IDS = Object.keys(CAST_VOICES) as CastVoiceId[];
 
-const MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"];
+// directed: the model takes a reading direction ("Read this line as …") and speaks only the line. The 3.8 voice models
+// read the whole direction out loud (a 3-second line came back as 22 seconds of instructions), and refuse a separate
+// system instruction, so they are sent the bare line and the chosen voice alone gives the sound.
+const MODELS = [
+  { id: "gemini-2.5-flash-preview-tts", directed: true },
+  { id: "gemini-3.8-flash-tts", directed: false },
+  { id: "gemini-3.8-flash-lite-tts", directed: false },
+];
+
+export function wavSeconds(wav: Buffer): number {
+  if (wav.length < 44) return 0;
+  const byteRate = wav.readUInt32LE(28) || 48000;
+  return (wav.length - 44) / byteRate;
+}
+
+// A line takes well under a second a word; audio far longer than that means the direction was read out too.
+export function readTheDirections(wav: Buffer, line: string): boolean {
+  const words = line.split(/\s+/).filter(Boolean).length;
+  return wavSeconds(wav) > words * 0.8 + 3;
+}
 
 // Raw 16-bit PCM (what older models send) wrapped in a WAV header so ffmpeg reads it like the others.
 export function pcmToWav(pcm: Buffer, rate = 24000, channels = 1): Buffer {
@@ -58,16 +77,17 @@ export async function speak(text: string, voice: VoiceId | CastVoiceId, fetchImp
   if (!line) throw new Error("empty line");
   let last = "";
   // Igbo is only spoken by the full Flash voice model, so Flash-Lite is skipped for it.
-  const models = lang === "ig" ? MODELS.filter((m) => !m.includes("lite")) : MODELS;
+  const models = lang === "ig" ? MODELS.filter((m) => !m.id.includes("lite")) : MODELS;
   const how = lang === "en" ? "" : ` Speak it in ${LANGUAGES[lang].speech}.`;
-  for (const model of models) {
+  const directed = mood
+    ? `Act this line of a TV drama as ${v.style}, sounding ${mood.slice(0, 40)}, natural and believable like a Nollywood actor, at a natural pace, every word clear, ending the sentence fully. No pauses at the start or end.${how} The line: ${line}`
+    : `Read this line as ${v.style}, a professional TV-commercial voice-over artist: calm, confident and warm, at a natural, unhurried pace, every word clear, ending the sentence fully. No pauses at the start or end.${how} The line: ${line}`;
+  for (const { id: model, directed: takesDirection } of models) {
     const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: "POST",
       headers: { "x-goog-api-key": key, "content-type": "application/json" },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: mood
-          ? `Act this line of a TV drama as ${v.style}, sounding ${mood.slice(0, 40)}, natural and believable like a Nollywood actor, at a natural pace, every word clear, ending the sentence fully. No pauses at the start or end.${how} The line: ${line}`
-          : `Read this line as ${v.style}, a professional TV-commercial voice-over artist: calm, confident and warm, at a natural, unhurried pace, every word clear, ending the sentence fully. No pauses at the start or end.${how} The line: ${line}` }] }],
+        contents: [{ parts: [{ text: takesDirection ? directed : line }] }],
         generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: v.name } } } },
       }),
       signal: AbortSignal.timeout(30000),
@@ -78,9 +98,9 @@ export async function speak(text: string, voice: VoiceId | CastVoiceId, fetchImp
     if (!part) { last = `${model} gave no audio`; continue; }
     const bytes = Buffer.from(part.inlineData.data, "base64");
     const mime = String(part.inlineData.mimeType || "");
-    if (bytes.subarray(0, 4).toString() === "RIFF") return bytes;
-    const rate = Number(/rate=(\d+)/.exec(mime)?.[1] ?? 24000);
-    return pcmToWav(bytes, rate);
+    const wav = bytes.subarray(0, 4).toString() === "RIFF" ? bytes : pcmToWav(bytes, Number(/rate=(\d+)/.exec(mime)?.[1] ?? 24000));
+    if (takesDirection && readTheDirections(wav, line)) { last = `${model} read the directions aloud`; continue; }
+    return wav;
   }
   throw new Error(`voice-over failed: ${last}`);
 }
