@@ -7,9 +7,9 @@
 
 import { randomUUID } from "node:crypto";
 import { readText, saveFile, storagePathFor } from "./storage.js";
-import { SCHEMA as PLAN_SCHEMA, SCENE_SECONDS, scenesFor, type PlatformPosts } from "./planner.js";
+import { SCHEMA as PLAN_SCHEMA, SCENE_SECONDS, listedScenes, scenesFor, type PlatformPosts } from "./planner.js";
 import { type LangId, writingRules } from "./languages.js";
-import type { CastVoiceId } from "./voice.js";
+import { CAST_VOICE_IDS, type CastVoiceId } from "./voice.js";
 
 export interface CastMember {
   id: string;
@@ -34,10 +34,15 @@ export interface Series {
   projectId?: string;
   createdAt: string;
 }
-// One scene of an episode: a 5-second shot. speaker: the cast member who says the line on camera ("" = narrator or
-// no line). cast: who is in the shot. mood: how the line is said.
-export interface SeriesScene { shot: string; caption: string; voice: string; speaker?: string; cast?: string[]; mood?: string }
-export interface EpisodePlan { title: string; summary: string; scenes: SeriesScene[]; posts: PlatformPosts; by: "gemini" | "built-in" }
+// One scene of an episode: a 5-second shot. speaker: the cast member who says the line ("" = narrator or no line),
+// on camera with their lips moving unless offCamera (then their voice is heard over the shot). extra: someone in the
+// story who isn't in the cast (no face picture): filmed from their description, their line heard in their own voice.
+// cast: who is in the shot. mood: how the line is said.
+export interface SeriesScene { shot: string; caption: string; voice: string; speaker?: string; cast?: string[]; mood?: string; extra?: string; offCamera?: boolean }
+// Someone the episode needs who isn't one of the series' characters ("Ada, the passenger").
+export interface Extra { id: string; name: string; look: string; voice: CastVoiceId }
+export const MAX_EXTRAS = 4;
+export interface EpisodePlan { title: string; summary: string; scenes: SeriesScene[]; extras: Extra[]; posts: PlatformPosts; by: "gemini" | "built-in" }
 
 export const MAX_SERIES = 20;
 export const MAX_CAST = 6;
@@ -61,7 +66,18 @@ Facebook Reels and YouTube Shorts. Each episode is a row of separate AI-filmed s
 Growth rules (these episodes must win followers):
 - Shot 1 is the HOOK: open in the middle of conflict or with a shocking line, so people stop scrolling in 2 seconds.
 - Every shot moves the story: a new line, a reaction or a reveal. No slow introductions, no recaps longer than one shot.
-- Most shots are dialogue: one character says one line to another, on camera.
+- Mix the shots so the video never looks the same: about half are a character saying a line on camera; the rest are
+  action, reaction and place shots (people moving, arriving, the location, a detail), with or without a line heard.
+  Never more than 2 on-camera lines in a row from the same character.
+- When THIS EPISODE lists its scenes ("Scene 1: …"), make one shot per listed scene, in the same order, filming what
+  each one describes; don't add twists the customer didn't write.
+People:
+- Only the CAST have saved faces. Anyone else the story needs (a passenger, a mother, a driver) is an EXTRA: add them
+  to extras with a short id, their name, a full look (age, build, skin, hair, clothes) and a voice from VOICES.
+- A line belongs to whoever says it. An extra's line has extra = their id and speaker = "". Never give one person's
+  line to someone else, and nobody says their own name to themselves.
+- Write an extra's full look in every shot they are in ("Ada, a slim young Black Nigerian woman in a yellow Ankara
+  dress"), so they look the same each time.
 - The last shot is a CLIFFHANGER (a secret, a threat, a surprise arrival, a hard choice), never a happy ending, so viewers
   follow for the next part. Its caption ends with "Part {NEXT} soon".
 - Keep the series' characters, their relationships and everything that happened before (STORY SO FAR).
@@ -77,7 +93,8 @@ Shots (the text a video model films):
 - At most 3 characters in a shot. Real Nigerian places: homes, offices, markets, campuses, compounds, churches.
 - No words, signs, phones or screens with readable text in the shot.
 Lines: one line per shot, at most 9 words, natural Nigerian English (or the LANGUAGE), the way people really talk.
-speaker = the CAST id of who says the line on camera, or "" for no line. cast = the CAST ids in the shot.
+speaker = the CAST id of who says the line, or "" (no line, or an extra says it). extra = the EXTRA id who says it, or "".
+cast = the CAST ids in the shot.
 mood = how the line is said, 1–3 words ("angry", "whispering, scared", "laughing").
 caption = the subtitle: exactly the spoken line (viewers watch without sound); "" when there's no line.
 summary: 2 sentences of what happened in this episode, for the next episode's writer.
@@ -97,28 +114,69 @@ const SCHEMA = {
       type: "ARRAY",
       items: {
         type: "OBJECT",
-        properties: { shot: { type: "STRING" }, caption: { type: "STRING" }, voice: { type: "STRING" }, speaker: { type: "STRING" }, cast: { type: "ARRAY", items: { type: "STRING" } }, mood: { type: "STRING" } },
-        required: ["shot", "caption", "voice", "speaker", "cast", "mood"],
+        properties: { shot: { type: "STRING" }, caption: { type: "STRING" }, voice: { type: "STRING" }, speaker: { type: "STRING" }, extra: { type: "STRING" }, cast: { type: "ARRAY", items: { type: "STRING" } }, mood: { type: "STRING" } },
+        required: ["shot", "caption", "voice", "speaker", "extra", "cast", "mood"],
       },
+    },
+    extras: {
+      type: "ARRAY",
+      items: { type: "OBJECT", properties: { id: { type: "STRING" }, name: { type: "STRING" }, look: { type: "STRING" }, voice: { type: "STRING", enum: [...CAST_VOICE_IDS] } }, required: ["id", "name", "look", "voice"] },
     },
     posts: PLAN_SCHEMA.properties.posts,
   },
-  required: ["title", "summary", "scenes", "posts"],
+  required: ["title", "summary", "scenes", "extras", "posts"],
 };
 
 const tags = (a: unknown, n: number) => (Array.isArray(a) ? a : []).map((t) => clip(t, 40).replace(/^#/, "").replace(/\s+/g, "")).filter(Boolean).slice(0, n);
 
-// Keeps only what can be filmed, whatever the AI sent: known cast ids only, a speaker is always in the shot.
+// A name without its title ("Uncle Jude" → "jude"), to spot someone being called by name.
+const TITLES = /^(mr|mrs|miss|ms|dr|uncle|aunty|auntie|chief|madam|oga|mama|papa|pastor|sister|brother|baba|alhaji|alhaja|prof|engr)\.?\s+/i;
+const coreName = (name: string) => name.trim().replace(TITLES, "").split(/\s+/)[0]?.toLowerCase() ?? "";
+const names = (line: string, name: string) => { const c = coreName(name); return c.length >= 3 && new RegExp(`(^|[^a-z])${c.replace(/[^a-z0-9]/g, "")}([^a-z]|$)`, "i").test(line); };
+const WOMAN = /\b(woman|women|girl|lady|ladies|mother|mum|mama|aunty|auntie|madam|wife|sister|daughter|she|her|grandmother|grandma|bride|miss|mrs)\b/i;
+
+// The most on-camera lines an episode of n scenes has: about half, so the same faces don't talk all the way through.
+export const maxTalking = (n: number) => Math.max(1, Math.ceil(n / 2));
+
+// Keeps only what can be filmed, whatever the AI sent: known cast ids only, a speaker is always in the shot; a line
+// belongs to whoever says it (an extra's line is never given to a character); about half the lines at most are said
+// on camera, never 3 in a row by the same character (the rest are heard over the shot).
 export function cleanEpisode(raw: any, s: Series, count: number, n: number, by: EpisodePlan["by"]): EpisodePlan {
   const ids = new Set(s.cast.map((c) => c.id));
+  const castByName = new Map(s.cast.map((c) => [coreName(c.name), c.id]));
+  const extras: Extra[] = [];
+  for (const e of Array.isArray(raw?.extras) ? raw.extras : []) {
+    const name = clip(e?.name, 40), look = clip(e?.look, 300);
+    if (!name || castByName.has(coreName(name)) || extras.some((x) => coreName(x.name) === coreName(name)) || extras.length >= MAX_EXTRAS) continue;
+    const id = clip(e?.id, 20).replace(/[^\w-]/g, "") || `x${extras.length + 1}`;
+    const voice: CastVoiceId = CAST_VOICE_IDS.includes(e?.voice) ? e.voice : WOMAN.test(`${name} ${look}`) ? "woman-young" : "man-young";
+    extras.push({ id: ids.has(id) || extras.some((x) => x.id === id) ? `x${extras.length + 1}` : id, name, look, voice });
+  }
+  const extraOf = (v: unknown) => { const t = String(v ?? "").trim(); return extras.find((e) => e.id === t || coreName(e.name) === coreName(t))?.id ?? ""; };
   const scenes: SeriesScene[] = (Array.isArray(raw?.scenes) ? raw.scenes : []).map((x: any) => {
-    const speaker = ids.has(String(x?.speaker ?? "")) ? String(x.speaker) : "";
     const voice = clip(x?.voice, 120);
-    const cast = [...new Set([...(Array.isArray(x?.cast) ? x.cast.map(String) : []), speaker].filter((id) => ids.has(id)))].slice(0, 3);
+    let speaker = ids.has(String(x?.speaker ?? "")) ? String(x.speaker) : castByName.get(coreName(String(x?.speaker ?? ""))) ?? "";
+    let extra = voice ? extraOf(x?.extra) || (speaker ? "" : extraOf(x?.speaker)) : "";
+    if (extra) speaker = "";
+    let cast = [...new Set([...(Array.isArray(x?.cast) ? x.cast.map(String) : []), speaker].filter((id) => ids.has(id)))];
+    // Someone being called by their own name isn't the one talking: the other person in the shot is, or the only extra.
+    const me = s.cast.find((c) => c.id === speaker);
+    if (me && voice && names(voice, me.name)) {
+      const others = cast.filter((id) => id !== me.id);
+      if (others.length === 1) speaker = others[0];
+      else if (extras.length === 1) { speaker = ""; extra = extras[0].id; if (!names(clip(x?.shot, 900), me.name)) cast = cast.filter((id) => id !== me.id); }
+    }
+    cast = cast.slice(0, 3);
     // (A draft keeps its speaker without a line, so the customer only has to type what they say.)
-    return { shot: clip(x?.shot, 900), caption: clip(x?.caption || (voice ? voice : ""), 60), voice, speaker: voice || by === "built-in" ? speaker : "", cast, mood: clip(x?.mood, 40) };
+    return { shot: clip(x?.shot, 900), caption: clip(x?.caption || (voice ? voice : ""), 60), voice, speaker: voice || by === "built-in" ? speaker : "", cast, mood: clip(x?.mood, 40), ...(extra ? { extra } : {}) };
   }).filter((x: SeriesScene) => x.shot.length >= 10).slice(0, count);
   if (!scenes.length) throw new Error("no scenes");
+  let talking = 0;
+  scenes.forEach((x, i) => {
+    if (!x.speaker) return;
+    const run = i >= 2 && scenes[i - 1].speaker === x.speaker && !scenes[i - 1].offCamera && scenes[i - 2].speaker === x.speaker && !scenes[i - 2].offCamera;
+    if (talking >= maxTalking(scenes.length) || run) x.offCamera = true; else talking++;
+  });
   const p = raw?.posts ?? {};
   const next = `Follow for Part ${n + 1}`;
   const ensure = (t: string) => (/follow/i.test(t) ? t : `${t} ${next}`.trim());
@@ -126,6 +184,7 @@ export function cleanEpisode(raw: any, s: Series, count: number, n: number, by: 
     title: clip(raw?.title, 100) || `${s.title} — Part ${n}`,
     summary: clip(raw?.summary, 400),
     scenes,
+    extras: extras.filter((e) => scenes.some((x) => x.extra === e.id)),
     posts: {
       youtube: { title: clip(p.youtube?.title, 100) || `${s.title} — Part ${n}`, description: ensure(clip(p.youtube?.description, 2000)), tags: tags(p.youtube?.tags, 15) },
       tiktok: { caption: ensure(clip(p.tiktok?.caption, 280)), hashtags: [...new Set([...tags(p.tiktok?.hashtags, 12), "AIgenerated"])] },
@@ -151,7 +210,8 @@ export function builtInEpisode(s: Series, count: number, n: number, idea: string
 }
 
 export async function planEpisode(s: Series, n: number, idea: string, seconds: number, fetchImpl: typeof fetch = fetch): Promise<EpisodePlan> {
-  const count = scenesFor(seconds);
+  const listed = listedScenes(idea);
+  const count = listed || scenesFor(seconds);
   const key = process.env.GEMINI_API_KEY;
   if (!key || !s.cast.length) return builtInEpisode(s, count, n, idea);
   const cast = s.cast.map((c) => `- id "${c.id}": ${c.name}, ${c.role}. Looks: ${c.look}`).join("\n");
@@ -159,7 +219,7 @@ export async function planEpisode(s: Series, n: number, idea: string, seconds: n
   const system = SYSTEM.replace(/\{NEXT\}/g, String(n + 1)).replace(/\{N\}/g, String(n)).replace(/\{SERIES\}/g, s.title);
   const user = `SERIES: ${s.title} (${s.genre})\nPREMISE: ${clip(s.premise, 1500)}\nCAST:\n${cast}\nSTORY SO FAR:\n${sofar}\n` +
     `THIS EPISODE (Part ${n})${idea.trim() ? `: ${clip(idea, 1500)}` : ": continue the story from the last cliffhanger"}\n` +
-    `SHOTS: exactly ${count} shots of ${SCENE_SECONDS} seconds.\nFORMAT: ${s.ratio === "16:9" ? "landscape 16:9" : s.ratio === "1:1" ? "square" : "vertical 9:16 for TikTok and Reels"}.` +
+    `SHOTS: exactly ${count} shots of ${SCENE_SECONDS} seconds.${listed ? ` The episode lists its scenes: one shot per listed scene, in order.` : ""}\nVOICES (for extras): ${CAST_VOICE_IDS.join(", ")}.\nFORMAT: ${s.ratio === "16:9" ? "landscape 16:9" : s.ratio === "1:1" ? "square" : "vertical 9:16 for TikTok and Reels"}.` +
     (s.language !== "en" ? "\n" + writingRules(s.language) : "");
   const models = [...new Set([process.env.GEMINI_MODEL || "gemini-flash-latest", "gemini-flash-lite-latest"])];
   for (const model of models) {

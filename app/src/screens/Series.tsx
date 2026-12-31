@@ -298,13 +298,23 @@ function EpisodeEditor({ home, s, part, initial, onBack, startEpisode }: {
   const [quality, setQuality] = useState<"480p" | "720p">("480p");
   const [err, setErr] = useState("");
   const setScene = (i: number, patch: Partial<api.SeriesScene>) => setScenes((all) => all.map((x, k) => (k === i ? { ...x, ...patch } : x)));
-  const nameOf = (id: string) => s.cast.find((c) => c.id === id)?.name ?? "";
-  const priceOf = (x: api.SeriesScene) => (x.speaker && x.voice.trim() ? home.prices.talk[quality] : x.cast.length ? home.prices.cast[quality] : home.prices.plain[quality]);
+  const extras = initial.extras ?? [];
+  const nameOf = (id: string) => s.cast.find((c) => c.id === id)?.name ?? extras.find((e) => e.id === id)?.name ?? "";
+  const onCamera = (x: api.SeriesScene) => !!x.speaker && !!x.voice.trim() && !x.offCamera;
+  const priceOf = (x: api.SeriesScene) => (onCamera(x) ? home.prices.talk[quality] : x.cast.length ? home.prices.cast[quality] : home.prices.plain[quality]);
   const total = useMemo(() => scenes.reduce((sum, x) => sum + priceOf(x), 0), [scenes, quality]);
+  const usedExtras = extras.filter((e) => scenes.some((x) => x.extra === e.id && x.voice.trim()));
+  // Before paying: say so when one face would fill most of the video, or when people in the story aren't characters.
+  const sameFace = useMemo(() => {
+    if (scenes.length < 3) return null;
+    const top = s.cast.map((c) => ({ c, inShot: scenes.filter((x) => x.cast.includes(c.id)).length, talking: scenes.filter((x) => x.speaker === c.id && onCamera(x)).length }))
+      .sort((a, b) => b.inShot - a.inShot)[0];
+    return top && (top.inShot > scenes.length * 0.6 || top.talking > Math.ceil(scenes.length / 2)) ? top : null;
+  }, [scenes, s.cast]);
   const film = () => {
     if (scenes.some((x) => x.shot.trim().length < 10)) { setErr("Describe every scene in a few words."); return; }
     if (total > home.credits) { setErr(`This part needs ${total} credits and you have ${home.credits}. Buy credits, use 480p, or make it shorter.`); return; }
-    void startEpisode(s.id, { part, title, summary: initial.summary, scenes, resolution: quality, narrator: "deep", posts: initial.posts });
+    void startEpisode(s.id, { part, title, summary: initial.summary, scenes, extras: usedExtras, resolution: quality, narrator: "deep", posts: initial.posts });
   };
   return (
     <div className="screen vup" style={{ display: "grid", gap: 10 }}>
@@ -318,12 +328,19 @@ function EpisodeEditor({ home, s, part, initial, onBack, startEpisode }: {
             <b>{i === 0 ? "Scene 1 · the hook" : i === scenes.length - 1 ? `Scene ${i + 1} · the cliffhanger` : `Scene ${i + 1}`}</b><span>{priceOf(x)} credits</span>
           </div>
           <div className="answer-chips" style={{ marginLeft: 0 }} role="group" aria-label="Who speaks">
-            <Chip selected={!x.speaker} onClick={() => setScene(i, { speaker: "" })}>No one speaks</Chip>
-            {s.cast.map((c) => <Chip key={c.id} selected={x.speaker === c.id} onClick={() => setScene(i, { speaker: c.id, cast: [...new Set([c.id, ...x.cast])].slice(0, 3) })}>🎤 {c.name}</Chip>)}
+            <Chip selected={!x.speaker && !x.extra} onClick={() => setScene(i, { speaker: "", extra: "" })}>No one speaks</Chip>
+            {s.cast.map((c) => <Chip key={c.id} selected={x.speaker === c.id} onClick={() => setScene(i, { speaker: c.id, extra: "", cast: [...new Set([c.id, ...x.cast])].slice(0, 3) })}>🎤 {c.name}</Chip>)}
+            {extras.map((e) => <Chip key={e.id} selected={x.extra === e.id} onClick={() => setScene(i, { speaker: "", extra: e.id, offCamera: false })}>🎤 {e.name} (heard)</Chip>)}
           </div>
           {x.speaker && (
+            <div className="answer-chips" style={{ marginLeft: 0 }} role="group" aria-label="How the line is shown">
+              <Chip selected={!x.offCamera} onClick={() => setScene(i, { offCamera: false })}>On camera (lips move)</Chip>
+              <Chip selected={!!x.offCamera} onClick={() => setScene(i, { offCamera: true })}>Heard over the shot</Chip>
+            </div>
+          )}
+          {(x.speaker || x.extra) && (
             <>
-              <input style={field} value={x.voice} maxLength={120} placeholder={`What ${nameOf(x.speaker)} says (at most about 9 words)`}
+              <input style={field} value={x.voice} maxLength={120} placeholder={`What ${nameOf(x.speaker || x.extra || "")} says (at most about 9 words)`}
                 onChange={(e) => setScene(i, { voice: e.target.value, caption: e.target.value.slice(0, 60) })} aria-label={`Scene ${i + 1} line`} />
               {x.voice.trim().split(/\s+/).length > 12 && <span className="plan-row-desc" style={warn}>Long lines get cut — keep it under about 10 words.</span>}
               <input style={field} value={x.mood} maxLength={40} placeholder="How it's said, e.g. angry, whispering" onChange={(e) => setScene(i, { mood: e.target.value })} aria-label={`Scene ${i + 1} mood`} />
@@ -342,6 +359,18 @@ function EpisodeEditor({ home, s, part, initial, onBack, startEpisode }: {
         <Chip selected={quality === "480p"} onClick={() => setQuality("480p")}>480p · test</Chip>
         <Chip selected={quality === "720p"} onClick={() => setQuality("720p")}>720p · sharper</Chip>
       </div>
+      {usedExtras.length > 0 && (
+        <p className="plan-row-desc" style={{ ...warn, whiteSpace: "normal", margin: 0 }}>
+          {usedExtras.map((e) => e.name).join(" and ")} {usedExtras.length === 1 ? "isn't one of your characters" : "aren't your characters"}, so {usedExtras.length === 1 ? "they are" : "they're"} filmed
+          from a description and the lines are heard over the picture. To show a face speaking, add them as a character first.
+        </p>
+      )}
+      {sameFace && (
+        <p className="plan-row-desc" style={{ ...warn, whiteSpace: "normal", margin: 0 }}>
+          ⚠ {sameFace.c.name} is in {sameFace.inShot} of {scenes.length} scenes{sameFace.talking ? `, talking on camera in ${sameFace.talking}` : ""}. With one face in most
+          scenes the video can look the same all the way through. Set some scenes to "No one speaks" or "Heard over the shot", or add the other people in your story as characters.
+        </p>
+      )}
       <span className="plan-row-desc"><b className="mono">{total}</b> credits for {scenes.length} scenes · you have <b className="mono">{home.credits}</b>. Scenes that can't be filmed aren't charged.</span>
       {err && <p className="plan-row-desc" style={bad}>{err}</p>}
       <Button variant="primary" onClick={film} disabled={!home.ready}>🎬 Film Part {part}</Button>

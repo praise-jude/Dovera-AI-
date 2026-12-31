@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { db } from "../db.js";
 import { downloadToLocalFile, storagePathFor, uploadLocalFile } from "../lib/storage.js";
 import { createTalkingPhotoTask, FalError, getTaskResult, getTaskStatus, sceneWithCharacters, type FalResolution, type FalTaskHandle } from "../lib/fal.js";
-import { scenePicturePrompt, type CastMember } from "../lib/series.js";
+import { scenePicturePrompt, type CastMember, type Extra } from "../lib/series.js";
 import { shareFile, unshareFiles } from "../lib/sharedMedia.js";
 import { SCENE_SECONDS, type PlatformPosts, type Scene } from "../lib/planner.js";
 import { generateViaFal, UserFacingError } from "./textToVideo.js";
@@ -33,7 +33,7 @@ export interface DirectorParams {
   director: true;
   idea: string;
   title: string;
-  scenes: (Scene & { speaker?: string; cast?: string[]; mood?: string })[];
+  scenes: (Scene & { speaker?: string; cast?: string[]; mood?: string; extra?: string; offCamera?: boolean })[];
   ratio: "9:16" | "16:9" | "1:1";
   resolution?: FalResolution;
   endCard?: { text: string; sub?: string; brandImage?: string };
@@ -49,14 +49,15 @@ export interface DirectorParams {
   refilm?: { scene: number; fromJobId: string }; // film only this scene again; the others come from `kept`
   resize?: { fromJobId: string }; // the same advert in another shape: every scene comes from `kept`, nothing is filmed
   // A series episode: the cast (face pictures and voices), its part number, and the price of a scene where a character
-  // speaks on camera (creditsTalk) or is just in the shot (creditsCast).
-  series?: { seriesId: string; title: string; part: number; cast: CastMember[]; creditsTalk: number; creditsCast: number };
+  // speaks on camera (creditsTalk) or is just in the shot (creditsCast). extras: people in this part who aren't in the
+  // cast (filmed from their description; their lines are heard in their own voice).
+  series?: { seriesId: string; title: string; part: number; cast: CastMember[]; creditsTalk: number; creditsCast: number; extras?: Extra[] };
 }
 
 // One scene of a finished advert, kept in storage: its clip and its fitted voice line (lipSync: said on camera,
 // so the voice starts with the scene; otherwise it's voice-over that starts a moment in).
 // ratio: the shape the clip was filmed in (missing on adverts kept before sizes existed: the advert's own shape).
-export interface KeptScene { clip: string; voice?: string; lipSync?: boolean; shot: string; caption: string; line: string; presenter?: boolean; ratio?: DirectorParams["ratio"]; speaker?: string; cast?: string[]; mood?: string }
+export interface KeptScene { clip: string; voice?: string; lipSync?: boolean; shot: string; caption: string; line: string; presenter?: boolean; ratio?: DirectorParams["ratio"]; speaker?: string; cast?: string[]; mood?: string; extra?: string; offCamera?: boolean }
 
 const SIZE: Record<DirectorParams["ratio"], { w: number; h: number }> = { "9:16": { w: 720, h: 1280 }, "16:9": { w: 1280, h: 720 }, "1:1": { w: 1080, h: 1080 } };
 const END_SECONDS = 3;
@@ -272,7 +273,8 @@ export async function runDirectorJob(jobId: string): Promise<void> {
     // camera (lips moving, in their own voice and mood) or the picture is filmed. null: film it the normal way.
     const seriesOne = async (i: number): Promise<Clip | null> => {
       const sc = p.scenes[i];
-      const speaker = sc.voice?.trim() ? castOf(sc.speaker) : undefined;
+      // (A line heard over the shot isn't said on camera: the picture is filmed and the voice added later.)
+      const speaker = sc.voice?.trim() && !sc.offCamera ? castOf(sc.speaker) : undefined;
       const people = [...new Set([...(speaker ? [speaker.id] : []), ...(sc.cast ?? [])])].map(castOf).filter((c): c is CastMember => !!c && faces.has(c.id)).slice(0, 3);
       if (!people.length) return null;
       let still: string | null = null;
@@ -463,7 +465,7 @@ export async function runDirectorJob(jobId: string): Promise<void> {
           try {
             const raw = join(workDir, `vo-${l.i}-raw.wav`), fit = join(workDir, `vo-${l.i}.wav`);
             const sc = sceneOf(made[l.i]);
-            const who = p.series ? p.series.cast.find((c) => c.id === sc?.speaker) : undefined;
+            const who = p.series ? (p.series.cast.find((c) => c.id === sc?.speaker) ?? p.series.extras?.find((e) => e.id === sc?.extra)) : undefined;
             await writeFile(raw, await speak(l.text, who ? (who.voice as CastVoiceId) : p.voice!, fetch, p.language ?? "en", who ? sc?.mood || "natural" : ""));
             await fitVoice(raw, fit);
             made[l.i].voiceFile = fit;
@@ -539,7 +541,8 @@ export async function runDirectorJob(jobId: string): Promise<void> {
         let voice = m.keptVoice;
         if (!voice && m.voiceFile) { voice = storagePathFor(userId, `scenes/${randomUUID()}.wav`); await uploadLocalFile(voice, m.voiceFile, "audio/wav"); }
         kept.push({ clip, ...(voice ? { voice } : {}), ...(m.lipSync ? { lipSync: true, presenter: true } : {}), shot: sc.shot, caption: m.caption, line: m.voice, ratio: m.ratio,
-          ...(sc.speaker ? { speaker: sc.speaker } : {}), ...(sc.cast?.length ? { cast: sc.cast } : {}), ...(sc.mood ? { mood: sc.mood } : {}) });
+          ...(sc.speaker ? { speaker: sc.speaker } : {}), ...(sc.cast?.length ? { cast: sc.cast } : {}), ...(sc.mood ? { mood: sc.mood } : {}),
+          ...(sc.extra ? { extra: sc.extra } : {}), ...(sc.offCamera ? { offCamera: true } : {}) });
       }
     } catch (err) { kept = undefined; console.error(`[director ${jobId}] keeping scenes:`, err); }
     const charged = made.reduce((sum, m) => sum + m.cost, 0);

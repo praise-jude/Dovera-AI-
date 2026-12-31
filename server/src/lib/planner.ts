@@ -30,6 +30,13 @@ export const SCENE_SECONDS = 5;
 // Up to 2 minutes (24 scenes of 5 seconds). Longer videos are made by adding scenes in the Director.
 export const MAX_SCENES = 24;
 export const scenesFor = (seconds: number) => Math.min(MAX_SCENES, Math.max(1, Math.round(seconds / SCENE_SECONDS)));
+// How many scenes the customer wrote out ("Scene 1: …", "Scene 2 - …", "Shot 3."), at the start of a line; 0 when
+// they didn't. A written-out story is filmed scene for scene instead of being stretched to the chosen length.
+export function listedScenes(idea: string): number {
+  const found = new Set<number>();
+  for (const m of idea.matchAll(/^[\s*#>-]*(?:scene|shot)\s*(\d{1,2})\b/gim)) found.add(Number(m[1]));
+  return Math.min(MAX_SCENES, found.size);
+}
 
 const SYSTEM = `You are VIDORA Director, a senior commercial director and social media marketer. You turn one idea into a short
 advert made of separate AI-generated video shots of 5 seconds each, for a Nigerian business.
@@ -126,7 +133,8 @@ export function builtInPlan(idea: string, count: number): Plan {
 }
 
 export async function planVideo(idea: string, seconds: number, opts: { ratio: string; fetchImpl?: typeof fetch; language?: LangId } = { ratio: "9:16" }): Promise<Plan> {
-  const count = scenesFor(seconds);
+  const listed = listedScenes(idea);
+  const count = listed || scenesFor(seconds);
   const key = process.env.GEMINI_API_KEY;
   const lang = opts.language ?? "en";
   const fallback = () => ({ ...builtInPlan(idea, count), ...(lang !== "en" ? { untranslated: true } : {}) });
@@ -142,7 +150,7 @@ export async function planVideo(idea: string, seconds: number, opts: { ratio: st
     headers: { "x-goog-api-key": key, "content-type": "application/json" },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: SYSTEM }] },
-      contents: [{ role: "user", parts: [{ text: `IDEA: ${clip(idea, 8000)}\nSHOTS: exactly ${count} shots of 5 seconds (${count * 5} seconds in all).\nFORMAT: ${opts.ratio === "16:9" ? "landscape 16:9 (YouTube)" : opts.ratio === "1:1" ? "square 1:1" : "vertical 9:16 (TikTok, Reels, Shorts)"}.${lang !== "en" ? "\n" + writingRules(lang) : ""}` }] }],
+      contents: [{ role: "user", parts: [{ text: `IDEA: ${clip(idea, 8000)}\nSHOTS: exactly ${count} shots of 5 seconds (${count * 5} seconds in all).${listed ? ` The idea lists its scenes: one shot per listed scene, in the same order, filming what each scene describes.` : ""}\nFORMAT: ${opts.ratio === "16:9" ? "landscape 16:9 (YouTube)" : opts.ratio === "1:1" ? "square 1:1" : "vertical 9:16 (TikTok, Reels, Shorts)"}.${lang !== "en" ? "\n" + writingRules(lang) : ""}` }] }],
       generationConfig: { temperature: 0.8, responseMimeType: "application/json", responseSchema: SCHEMA },
     }),
     signal: AbortSignal.timeout(count > 12 ? 30000 : 15000),

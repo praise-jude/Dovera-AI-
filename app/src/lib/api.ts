@@ -599,8 +599,11 @@ export type CastVoiceId = "man-deep" | "man-young" | "man-older" | "man-firm" | 
 export interface CastMember { id: string; name: string; role: string; look: string; voice: CastVoiceId; faceAssetId: string; real?: boolean }
 export interface SeriesEpisode { n: number; title: string; summary: string; jobId?: string; createdAt: string }
 export interface Series { id: string; title: string; premise: string; genre: string; language: LangId; ratio: AdvertRatio; handle: string; cast: CastMember[]; episodes: SeriesEpisode[]; projectId?: string }
-export interface SeriesScene { shot: string; caption: string; voice: string; speaker: string; cast: string[]; mood: string }
-export interface EpisodePlan { title: string; summary: string; scenes: SeriesScene[]; posts: PlatformPosts; by: "gemini" | "built-in" }
+// speaker: the character who says the line (on camera unless offCamera: then it's heard over the shot).
+// extra: someone in this part who isn't a character (filmed from a description, their line heard in their own voice).
+export interface SeriesScene { shot: string; caption: string; voice: string; speaker: string; cast: string[]; mood: string; extra?: string; offCamera?: boolean }
+export interface SeriesExtra { id: string; name: string; look: string; voice: CastVoiceId }
+export interface EpisodePlan { title: string; summary: string; scenes: SeriesScene[]; extras?: SeriesExtra[]; posts: PlatformPosts; by: "gemini" | "built-in" }
 export interface SeriesPrices { face: number; talk: Record<"480p" | "720p", number>; cast: Record<"480p" | "720p", number>; plain: Record<"480p" | "720p", number> }
 export interface SeriesHome { series: Series[]; voices: { id: CastVoiceId; label: string }[]; genres: string[]; prices: SeriesPrices; credits: number; ready: boolean }
 export interface EpisodeState extends SeriesEpisode { status: string; progress: number; resultAssetId: string | null; message: string }
@@ -626,7 +629,7 @@ export async function removeCast(id: string, cid: string): Promise<Series> {
 export async function planEpisode(id: string, input: { idea: string; seconds: number; part?: number }): Promise<{ plan: EpisodePlan; part: number; prices: SeriesPrices }> {
   return request(`/series/${encodeURIComponent(id)}/plan`, json("POST", input));
 }
-export interface EpisodeRenderInput { part: number; title: string; summary: string; scenes: SeriesScene[]; resolution: "480p" | "720p"; narrator: VoiceId; posts?: PlatformPosts; musicAssetId?: string }
+export interface EpisodeRenderInput { part: number; title: string; summary: string; scenes: SeriesScene[]; extras?: SeriesExtra[]; resolution: "480p" | "720p"; narrator: VoiceId; posts?: PlatformPosts; musicAssetId?: string }
 export async function renderEpisode(id: string, input: EpisodeRenderInput): Promise<{ job: JobRecord; projectId: string; creditsEstimated: number }> {
   return request(`/series/${encodeURIComponent(id)}/render`, json("POST", input));
 }

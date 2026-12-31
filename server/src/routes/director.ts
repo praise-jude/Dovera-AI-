@@ -171,7 +171,7 @@ directorRouter.post("/refilm", async (req: AuthedRequest, res) => {
   const presenter = !!op.kept[d.scene].presenter && !!op.presenterAssetId && !!op.voice;
   if (presenter && !d.voice) { res.status(400).json({ error: "Write what you say in this scene." }); return; }
   const k0 = op.kept[d.scene];
-  const price = op.series && k0.speaker && d.voice ? op.series.creditsTalk : op.series && k0.cast?.length ? op.series.creditsCast
+  const price = op.series && k0.speaker && d.voice && !k0.offCamera ? op.series.creditsTalk : op.series && k0.cast?.length ? op.series.creditsCast
     : presenter ? (op.creditsPerPresenterScene ?? op.creditsPerScene) : op.creditsPerScene;
   const took = await db.user.updateMany({ where: { id: req.userId!, credits: { gte: price } }, data: { credits: { decrement: price } } });
   if (took.count !== 1) {
@@ -180,7 +180,8 @@ directorRouter.post("/refilm", async (req: AuthedRequest, res) => {
     return;
   }
   try {
-    const who = (k: (typeof op.kept)[number]) => ({ ...(k.speaker ? { speaker: k.speaker } : {}), ...(k.cast ? { cast: k.cast } : {}), ...(k.mood ? { mood: k.mood } : {}) });
+    const who = (k: (typeof op.kept)[number]) => ({ ...(k.speaker ? { speaker: k.speaker } : {}), ...(k.cast ? { cast: k.cast } : {}), ...(k.mood ? { mood: k.mood } : {}),
+      ...(k.extra ? { extra: k.extra } : {}), ...(k.offCamera ? { offCamera: true } : {}) });
     const scenes = op.kept.map((k, i) => (i === d.scene
       ? { shot: d.shot, caption: d.caption, voice: d.voice, ...(presenter && !op.series ? { presenter: true } : {}), ...who(k) }
       : { shot: k.shot, caption: k.caption, voice: k.line, ...(k.presenter && !op.series ? { presenter: true } : {}), ...who(k) }));

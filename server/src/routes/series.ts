@@ -9,7 +9,7 @@ import { MAX_SCENES, SCENE_SECONDS } from "../lib/planner.js";
 import { blockedReason } from "../lib/promptGuard.js";
 import { CAST_VOICE_IDS, CAST_VOICES, type CastVoiceId } from "../lib/voice.js";
 import { saveFile, storagePathFor } from "../lib/storage.js";
-import { GENRES, loadSeries, MAX_CAST, MAX_SERIES, newId, planEpisode, saveSeries, type Series } from "../lib/series.js";
+import { GENRES, loadSeries, MAX_CAST, MAX_EXTRAS, MAX_SERIES, newId, planEpisode, saveSeries, type Series } from "../lib/series.js";
 import { LANG_IDS, type LangId } from "../lib/languages.js";
 import { runDirectorJob, type DirectorParams } from "../worker/director.js";
 import { creditsPerPresenterScene, creditsPerScene } from "./director.js";
@@ -196,7 +196,9 @@ seriesRouter.post("/:id/plan", async (req: AuthedRequest, res) => {
 const sceneSchema = z.object({
   shot: z.string().trim().min(10).max(900), caption: z.string().trim().max(60).default(""), voice: z.string().trim().max(120).default(""),
   speaker: z.string().max(20).default(""), cast: z.array(z.string().max(20)).max(3).default([]), mood: z.string().trim().max(40).default(""),
+  extra: z.string().max(20).default(""), offCamera: z.boolean().default(false),
 });
+const extraSchema = z.object({ id: z.string().trim().min(1).max(20), name: z.string().trim().min(1).max(40), look: z.string().trim().max(300).default(""), voice: z.enum(CAST_VOICE_IDS as [CastVoiceId, ...CastVoiceId[]]) });
 const renderSchema = z.object({
   part: z.number().int().min(1).max(999),
   title: z.string().trim().min(1).max(100),
@@ -205,6 +207,7 @@ const renderSchema = z.object({
   resolution: z.enum(["480p", "720p"]).default("480p"),
   musicAssetId: z.string().optional(),
   narrator: z.enum(["deep", "lively", "firm", "bright"]).default("deep"),
+  extras: z.array(extraSchema).max(MAX_EXTRAS).default([]),
   posts: z.any().optional(),
 });
 seriesRouter.post("/:id/render", async (req: AuthedRequest, res) => {
@@ -218,13 +221,16 @@ seriesRouter.post("/:id/render", async (req: AuthedRequest, res) => {
   const s = find(all, String(req.params.id));
   if (!s) { res.status(404).json({ error: "Series not found." }); return; }
   const ids = new Set(s.cast.map((c) => c.id));
+  const extras = d.extras.filter((e) => !ids.has(e.id));
   const scenes = d.scenes.map((x) => {
     const speaker = x.voice && ids.has(x.speaker) ? x.speaker : "";
+    const extra = x.voice && !speaker && extras.some((e) => e.id === x.extra) ? x.extra : "";
     const cast = [...new Set([...x.cast, speaker].filter((id) => ids.has(id)))].slice(0, 3);
-    return { shot: x.shot, caption: x.caption, voice: x.voice, speaker, cast, mood: x.mood };
+    return { shot: x.shot, caption: x.caption, voice: x.voice, speaker, cast, mood: x.mood, ...(extra ? { extra } : {}), ...(speaker && x.offCamera ? { offCamera: true } : {}) };
   });
+  const usedExtras = extras.filter((e) => scenes.some((x) => x.extra === e.id));
   const talk = talkPrice(d.resolution), withCast = castPrice(d.resolution), plain = creditsPerScene(d.resolution);
-  const estimate = scenes.reduce((sum, x) => sum + (x.speaker ? talk : x.cast.length ? withCast : plain), 0);
+  const estimate = scenes.reduce((sum, x) => sum + (x.speaker && !x.offCamera ? talk : x.cast.length ? withCast : plain), 0);
   const took = await db.user.updateMany({ where: { id: req.userId!, credits: { gte: estimate } }, data: { credits: { decrement: estimate } } });
   if (took.count !== 1) {
     const user = await db.user.findUniqueOrThrow({ where: { id: req.userId! } });
@@ -239,7 +245,7 @@ seriesRouter.post("/:id/render", async (req: AuthedRequest, res) => {
       director: true, idea: s.premise, title: d.title, scenes, ratio: s.ratio, resolution: d.resolution,
       endCard: { text: `Part ${d.part + 1} coming soon`, sub: follow },
       musicAssetId: d.musicAssetId, voice: d.narrator, language: s.language, posts: d.posts, creditsPerScene: plain,
-      series: { seriesId: s.id, title: s.title, part: d.part, cast: s.cast, creditsTalk: talk, creditsCast: withCast },
+      series: { seriesId: s.id, title: s.title, part: d.part, cast: s.cast, creditsTalk: talk, creditsCast: withCast, ...(usedExtras.length ? { extras: usedExtras } : {}) },
     };
     const job = await db.job.create({ data: { projectId: project.id, type: "TEXT_TO_VIDEO", provider: "fal", status: "QUEUED", statusMessage: "Waiting to start", params: params as object, creditsEstimated: estimate } });
     // The episode is remembered (its summary is the next episode's "story so far"); filming the same part again replaces it.
