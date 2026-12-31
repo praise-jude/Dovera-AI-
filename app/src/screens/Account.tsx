@@ -102,6 +102,23 @@ export function Account() {
     }
   };
 
+  const [delOpen, setDelOpen] = useState(false);
+  const [delWord, setDelWord] = useState("");
+  const [delPassword, setDelPassword] = useState("");
+  const [delBusy, setDelBusy] = useState(false);
+  const [delError, setDelError] = useState<string | null>(null);
+  const doDelete = async () => {
+    setDelBusy(true); setDelError(null);
+    try {
+      await api.deleteAccount(delWord, account?.isDeviceAccount ? undefined : delPassword);
+      api.logout();
+      window.alert("Your account and everything in it has been deleted.");
+      window.location.reload();
+    } catch (err) {
+      setDelError(err instanceof api.ApiError ? err.message : "Couldn't delete the account. Please try again.");
+    } finally { setDelBusy(false); }
+  };
+
   const doLogout = () => {
     if (!window.confirm("Log out of this account on this device?")) return;
     api.logout();
@@ -285,6 +302,22 @@ export function Account() {
               <p className="disclaimer-note" style={{ margin: "8px 2px 0" }}>
                 Setting a new password signs you out on your other devices.
               </p>
+            </div>
+          )}
+
+          <div className="section-label">Delete my account</div>
+          {account.isOwner ? <p className="disclaimer-note" style={{ margin: "0 2px" }}>Owner accounts can't be deleted from the app.</p> : !delOpen ? (
+            <button className="link-btn" style={{ color: "var(--danger)" }} onClick={() => setDelOpen(true)}>Delete my account and all my videos</button>
+          ) : (
+            <div className="card" style={{ display: "grid", gap: 10 }}>
+              <p className="disclaimer-note" style={{ margin: 0 }}>
+                This deletes your account for good: your videos, uploads, music, brand kit, connected social accounts and any credits left. It can't be undone. Download any videos you want to keep first.
+              </p>
+              {!account.isDeviceAccount && <PasswordInput autoComplete="current-password" placeholder="Your password" value={delPassword} onChange={setDelPassword} aria-label="Your password" />}
+              <input className="text-input" value={delWord} onChange={(e) => setDelWord(e.target.value)} placeholder="Type DELETE to confirm" aria-label="Type DELETE to confirm" autoComplete="off" />
+              {delError && <p className="disclaimer-note" style={{ margin: 0, color: "var(--danger)" }}>{delError}</p>}
+              <Button variant="primary" full disabled={delBusy || delWord.trim().toUpperCase() !== "DELETE" || (!account.isDeviceAccount && !delPassword)} onClick={doDelete}>{delBusy ? "Deleting…" : "Delete my account for good"}</Button>
+              <button className="link-btn" style={{ justifySelf: "start" }} onClick={() => { setDelOpen(false); setDelError(null); setDelWord(""); setDelPassword(""); }}>Cancel</button>
             </div>
           )}
         </>

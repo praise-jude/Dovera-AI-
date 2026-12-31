@@ -381,6 +381,7 @@ export interface Account {
   plan: "FREE" | "PREMIUM";
   credits: number;
   isDeviceAccount: boolean;
+  isOwner?: boolean;
 }
 
 export async function getAccount(): Promise<Account> {
@@ -639,3 +640,10 @@ export async function renderEpisode(id: string, input: EpisodeRenderInput): Prom
 export async function getEpisodes(id: string): Promise<EpisodeState[]> {
   return (await request<{ episodes: EpisodeState[] }>(`/series/${encodeURIComponent(id)}/episodes`)).episodes;
 }
+
+// Account deletion and reporting a video (both inside the app, as Google Play requires).
+export const deleteAccount = (confirm: string, password?: string) =>
+  request<{ ok: true }>("/account/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm, password }) });
+export type ReportReason = "offensive" | "sexual" | "violent" | "wrong" | "other";
+export const reportVideo = (jobId: string, reason: ReportReason, note: string) =>
+  request<{ ok: true }>("/account/report", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jobId, reason, note }) });

@@ -15,6 +15,7 @@ import { adminRouter } from "./routes/admin.js";
 import { serviceRouter } from "./routes/service.js";
 import { referralRouter } from "./routes/referral.js";
 import { socialRouter } from "./routes/social.js";
+import { accountRouter } from "./routes/account.js";
 import { seriesRouter } from "./routes/series.js";
 import { startAutopost } from "./worker/autopost.js";
 import { startFalWatch } from "./lib/falBalance.js";
@@ -53,6 +54,7 @@ api.use("/admin", adminRouter);
 api.use("/service", serviceRouter);
 api.use("/referral", referralRouter);
 api.use("/social", socialRouter);
+api.use("/account", accountRouter);
 api.use("/series", seriesRouter);
 
 api.use((req, res) => {

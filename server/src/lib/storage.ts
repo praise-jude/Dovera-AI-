@@ -1,4 +1,4 @@
-import { del, get as blobGet, put } from "@vercel/blob";
+import { del, get as blobGet, list as blobList, put } from "@vercel/blob";
 import { createReadStream } from "node:fs";
 import { mkdir, readFile as fsRead, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
@@ -94,6 +94,18 @@ export async function readFile(storagePath: string, rangeHeader?: string): Promi
 export async function deleteFile(storagePath: string): Promise<void> {
   if (useDisk()) { await rm(diskPath(storagePath), { force: true }).catch(() => {}); return; }
   await del(storagePath).catch(() => {});
+}
+
+// Every file a user has (their folder: uploads, videos, kept scenes, brand kit). Used when an account is deleted.
+export async function deleteUserFiles(userId: string): Promise<void> {
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(userId)) throw new Error("Bad user id");
+  if (useDisk()) { await rm(diskPath(userId), { recursive: true, force: true }); return; }
+  let cursor: string | undefined;
+  do {
+    const page = await blobList({ prefix: `${userId}/`, cursor, limit: 1000 });
+    if (page.blobs.length) await del(page.blobs.map((b) => b.url));
+    cursor = page.hasMore ? page.cursor : undefined;
+  } while (cursor);
 }
 
 // FFmpeg needs real file paths for its multi-input filter graphs, so the

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AutoPostCard } from "../components/AutoPostCard";
+import { ReportVideo } from "../components/ReportVideo";
 import * as api from "../lib/api";
 import { useStore } from "../lib/store";
 import { Button, Chip, Placeholder } from "../components/ui";
@@ -243,6 +244,7 @@ export function Result() {
           ↓ Download video
         </a>
       )}
+      {realResultUrl && realResultJobId && <ReportVideo jobId={realResultJobId} />}
 
       {realResultUrl && <SaveAccountReminder why="Your video and credits are only on this device right now." />}
       {realResultUrl && realResultJobId && realJobType === "TEXT_TO_VIDEO" && <AdvertSizes jobId={realResultJobId} />}
