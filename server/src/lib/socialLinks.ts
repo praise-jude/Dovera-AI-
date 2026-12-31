@@ -4,6 +4,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 export const PUBLIC_URL = () => (process.env.PUBLIC_URL || "https://vidora.royalmancloud.com").replace(/\/$/, "");
 const PUBLIC_API = () => process.env.PUBLIC_API_BASE || `${PUBLIC_URL()}/api`;
 export const callbackUrl = () => `${PUBLIC_API()}/social/facebook/callback`;
+export const youtubeCallbackUrl = () => `${PUBLIC_API()}/social/youtube/callback`;
 const SIGN_KEY = () => `vidora-social:${process.env.JWT_SECRET ?? ""}`;
 export const hmac = (s: string) => createHmac("sha256", SIGN_KEY()).update(s).digest("base64url");
 export const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));

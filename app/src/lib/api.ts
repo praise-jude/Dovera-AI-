@@ -567,12 +567,14 @@ export const joinInvite = (code: string) =>
   request<ReferralInfo & { ok: true }>("/referral/join", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
 export const inviteLink = (code: string) => `https://vidora.royalmancloud.com/?ref=${code}`;
 
-// Auto-post to Facebook Pages and Instagram.
-export interface SocialAccount { id: string; platform: "facebook" | "instagram"; name: string; picture: string | null }
-export interface SocialPost { id: string; platform: "facebook" | "instagram"; account: string; jobId: string; caption: string; at: string; status: "scheduled" | "posting" | "posted" | "failed" | "cancelled"; error: string | null; permalink: string | null; postedAt: string | null }
-export type SocialStatus = { available: false } | { available: true; ready: boolean; accounts: SocialAccount[]; posts: SocialPost[] };
+// Auto-post to Facebook Pages, Instagram and YouTube.
+export type SocialPlatform = "facebook" | "instagram" | "youtube";
+export interface SocialAccount { id: string; platform: SocialPlatform; name: string; picture: string | null }
+export interface SocialPost { id: string; platform: SocialPlatform; account: string; jobId: string; caption: string; at: string; status: "scheduled" | "posting" | "posted" | "failed" | "cancelled"; error: string | null; permalink: string | null; postedAt: string | null }
+export type SocialStatus = { available: false } | { available: true; ready: boolean; youtubeReady?: boolean; accounts: SocialAccount[]; posts: SocialPost[] };
 export const getSocialStatus = () => request<SocialStatus>("/social/status");
 export const connectFacebook = () => request<{ url: string }>("/social/connect", { method: "POST" });
+export const connectYouTube = () => request<{ url: string }>("/social/connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ platform: "youtube" }) });
 export const disconnectSocial = (id: string) => request<{ ok: true }>(`/social/accounts/${encodeURIComponent(id)}`, { method: "DELETE" });
 export const schedulePosts = (jobId: string, items: { accountId: string; caption: string }[], when: string | null) =>
   request<{ posts: SocialPost[] }>("/social/posts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jobId, items, when }) });
@@ -581,11 +583,12 @@ export const retryPost = (id: string) => request<{ ok: true }>(`/social/posts/${
 
 export interface AutopostSettings {
   appId: string | null; secretSet: boolean; fromEnv: boolean; public: boolean;
+  google?: { clientId: string | null; secretSet: boolean; fromEnv: boolean; redirect: string; origin: string };
   urls: { redirect: string; deauthorize: string; dataDeletion: string; privacy: string; terms: string; site: string };
   stats: { accounts: number; people: number; waiting: number; posted: number; failed: number };
 }
 export const adminAutopost = () => request<AutopostSettings>("/admin/autopost");
-export const saveAdminAutopost = (b: { appId?: string; secret?: string; public?: boolean; clear?: boolean }) =>
+export const saveAdminAutopost = (b: { appId?: string; secret?: string; public?: boolean; clear?: boolean; googleClientId?: string; googleSecret?: string; clearGoogle?: boolean }) =>
   request<AutopostSettings>("/admin/autopost", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
 
 // fal.ai balance (control center).

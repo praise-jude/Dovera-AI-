@@ -3,8 +3,25 @@ import { MetaError, friendlyMetaError, postInstagramReel, postPageVideo } from "
 import { unseal } from "../lib/settings.js";
 import { videoUrlFor } from "../lib/socialLinks.js";
 import { mailConfigured, sendMail } from "../lib/mail.js";
+import { readFile } from "../lib/storage.js";
+import { YouTubeError, accessFromRefresh, friendlyYouTubeError, googleApp, splitCaption, uploadVideo } from "../lib/youtube.js";
 
-// Posts planned adverts when their time comes. Runs inside the server: every 30 seconds it takes the posts that are
+const PLATFORM_NAME: Record<string, string> = { facebook: "Facebook", instagram: "Instagram", youtube: "YouTube" };
+
+// YouTube takes the file itself (it can't download from a link like Meta does).
+async function postYouTube(post: { assetId: string; userId: string; caption: string; account: { tokenSealed: string } }): Promise<{ id: string; permalink: string }> {
+  const app = await googleApp();
+  if (!app) throw new YouTubeError("YouTube posting isn't set up any more.", "no-app");
+  const asset = await db.asset.findFirst({ where: { id: post.assetId, userId: post.userId } });
+  const file = asset && await readFile(asset.storagePath);
+  if (!file || !file.contentLength) throw new YouTubeError("The video file wasn't found. Make the video again, then post it.", "no-file");
+  const access = await accessFromRefresh(app, unseal(post.account.tokenSealed));
+  const { title, description } = splitCaption(post.caption);
+  const tags = [...new Set((post.caption.match(/#[\p{L}\p{N}_]+/gu) ?? []).map((t) => t.slice(1)))];
+  return uploadVideo(access, { stream: file.stream, size: Number(file.contentLength), mime: asset!.mimeType || "video/mp4" }, { title, description, tags });
+}
+
+// Posts planned adverts (Facebook, Instagram, YouTube) when their time comes. Runs inside the server: every 30 seconds it takes the posts that are
 // due, one at a time. A post that fails for a passing reason (Facebook busy, a network problem) is tried again up to
 // 3 times, 5 then 10 minutes later; any other failure is shown to the customer, who can try again.
 export const AUTOPOST = { everyMs: 30_000, retryMs: 5 * 60_000, maxAttempts: 3, igWait: { waitMs: 8 * 60_000, everyMs: 10_000 } };
@@ -37,21 +54,21 @@ export async function runDuePosts(limit = 10): Promise<number> {
 async function postOne(id: string): Promise<void> {
   const post = await db.socialPost.findUniqueOrThrow({ where: { id }, include: { account: true } });
   try {
-    const token = unseal(post.account.tokenSealed);
-    const url = videoUrlFor(post.id);
-    const r = post.account.platform === "instagram"
-      ? await postInstagramReel(post.account.accountId, token, url, post.caption, AUTOPOST.igWait)
-      : await postPageVideo(post.account.accountId, token, url, post.caption);
+    const platform = post.account.platform;
+    const r = platform === "youtube" ? await postYouTube(post)
+      : platform === "instagram"
+        ? await postInstagramReel(post.account.accountId, unseal(post.account.tokenSealed), videoUrlFor(post.id), post.caption, AUTOPOST.igWait)
+        : await postPageVideo(post.account.accountId, unseal(post.account.tokenSealed), videoUrlFor(post.id), post.caption);
     await db.socialPost.update({ where: { id }, data: { status: "posted", externalId: r.id, permalink: r.permalink || null, postedAt: new Date(), error: null } });
     console.log(`[autopost] posted ${id} to ${post.account.platform}`);
   } catch (err) {
-    const again = err instanceof MetaError && err.transient && post.attempts < AUTOPOST.maxAttempts;
-    const why = friendlyMetaError(err);
+    const again = (err instanceof MetaError || err instanceof YouTubeError) && err.transient && post.attempts < AUTOPOST.maxAttempts;
+    const why = post.account.platform === "youtube" ? friendlyYouTubeError(err) : friendlyMetaError(err);
     console.error(`[autopost] ${id} (${post.account.platform}) failed${again ? ", will retry" : ""}:`, err instanceof Error ? err.message : err);
     await db.socialPost.update({ where: { id }, data: again
       ? { status: "scheduled", scheduledAt: new Date(Date.now() + AUTOPOST.retryMs * post.attempts), error: why }
       : { status: "failed", error: why } });
-    if (!again) await tellFailed(post.userId, post.account.platform === "instagram" ? "Instagram" : "Facebook", post.account.name, why);
+    if (!again) await tellFailed(post.userId, PLATFORM_NAME[post.account.platform] ?? post.account.platform, post.account.name, why);
   }
 }
 

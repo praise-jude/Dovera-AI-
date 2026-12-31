@@ -3,7 +3,7 @@ import * as api from "../lib/api";
 import { Button } from "../components/ui";
 import { useStore } from "../lib/store";
 
-// Auto-post: connected Facebook Pages and Instagram accounts, and every planned, posted or failed post.
+// Auto-post: connected Facebook Pages, Instagram accounts and YouTube channels, and every planned, posted or failed post.
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 const STATUS: Record<api.SocialPost["status"], { label: string; color: string }> = {
   scheduled: { label: "Planned", color: "var(--text-dim)" },
@@ -12,7 +12,7 @@ const STATUS: Record<api.SocialPost["status"], { label: string; color: string }>
   failed: { label: "Not posted", color: "var(--danger)" },
   cancelled: { label: "Cancelled", color: "var(--text-dim)" },
 };
-const where = (p: "facebook" | "instagram") => (p === "instagram" ? "Instagram" : "Facebook");
+export const where = (p: api.SocialPlatform) => (p === "instagram" ? "Instagram" : p === "youtube" ? "YouTube" : "Facebook");
 
 export function connectMessage(): { text: string; bad?: boolean } | null {
   const q = new URLSearchParams(window.location.search);
@@ -20,7 +20,7 @@ export function connectMessage(): { text: string; bad?: boolean } | null {
   if (!r && q.get("screen") !== "autopost") return null;
   window.history.replaceState(null, "", window.location.pathname);
   if (r === "connected") return { text: `Connected. ${q.get("n") ?? ""} account(s) are ready for posting.`.replace("  ", " ") };
-  if (r === "error") return { text: q.get("why") || "Facebook wasn't connected. Please try again.", bad: true };
+  if (r === "error") return { text: q.get("why") || "The account wasn't connected. Please try again.", bad: true };
   return null;
 }
 
@@ -30,7 +30,7 @@ export function AccountRow({ a, onRemove }: { a: api.SocialAccount; onRemove?: (
       {a.picture ? <img src={a.picture} alt="" referrerPolicy="no-referrer" /> : <span className="social-avatar">{a.name.replace("@", "").slice(0, 1).toUpperCase()}</span>}
       <div style={{ flex: 1, minWidth: 0 }}>
         <div className="social-name">{a.name}</div>
-        <div className="billing-plan-meta">{a.platform === "instagram" ? "Instagram · posts as a Reel" : "Facebook Page · posts as a video"}</div>
+        <div className="billing-plan-meta">{a.platform === "instagram" ? "Instagram · posts as a Reel" : a.platform === "youtube" ? "YouTube channel · uploads the video (9:16 under 3 minutes becomes a Short)" : "Facebook Page · posts as a video"}</div>
       </div>
       {onRemove && <button className="link-btn" onClick={onRemove}>Disconnect</button>}
     </div>
@@ -51,9 +51,9 @@ export function Autopost() {
     return () => clearTimeout(t);
   }, [s]);
 
-  const connect = async () => {
+  const connect = async (yt = false) => {
     setBusy(true); setMsg(null);
-    try { const { url } = await api.connectFacebook(); window.location.href = url; }
+    try { const { url } = await (yt ? api.connectYouTube() : api.connectFacebook()); window.location.href = url; }
     catch (err) { setBusy(false); setMsg({ text: err instanceof api.ApiError ? err.message : "Couldn't start connecting. Please try again.", bad: true }); }
   };
   const act = async (fn: () => Promise<unknown>, okText?: string) => {
@@ -79,7 +79,7 @@ export function Autopost() {
       {msg && <p className="disclaimer-note" style={{ margin: 0, color: msg.bad ? "var(--danger)" : undefined }}>{msg.text}</p>}
 
       <div className="section-label" style={{ margin: 0 }}>Your accounts</div>
-      {!s.ready && <p className="disclaimer-note" style={{ margin: 0 }}>Auto-post is being set up. Please check back soon.</p>}
+      {!s.ready && !s.youtubeReady && <p className="disclaimer-note" style={{ margin: 0 }}>Auto-post is being set up. Please check back soon.</p>}
       {s.accounts.length > 0 && (
         <div className="card" style={{ margin: 0, display: "grid", gap: 10 }}>
           {s.accounts.map((a) => (
@@ -87,11 +87,14 @@ export function Autopost() {
           ))}
         </div>
       )}
-      <Button variant={s.accounts.length ? "secondary" : "primary"} full disabled={busy || !s.ready} onClick={connect}>
-        {busy ? "Opening Facebook…" : s.accounts.length ? "Connect another Page / update" : "Connect Facebook & Instagram"}
-      </Button>
+      {s.ready && <Button variant={s.accounts.length ? "secondary" : "primary"} full disabled={busy} onClick={() => connect()}>
+        {busy ? "Opening…" : s.accounts.some((a) => a.platform !== "youtube") ? "Connect another Page / update" : "Connect Facebook & Instagram"}
+      </Button>}
+      {s.youtubeReady && <Button variant="secondary" full disabled={busy} onClick={() => connect(true)}>
+        {busy ? "Opening…" : s.accounts.some((a) => a.platform === "youtube") ? "Connect another YouTube channel / update" : "Connect YouTube"}
+      </Button>}
       <p className="disclaimer-note" style={{ margin: 0 }}>
-        Log in to Facebook and tick the Pages to use. An Instagram professional account linked to a Page is added with it. VIDORA only posts the adverts you choose, at the time you choose.
+        Log in to Facebook and tick the Pages to use (an Instagram professional account linked to a Page is added with it), or sign in to Google to add your YouTube channel. VIDORA only posts the adverts you choose, at the time you choose.
       </p>
 
       <div className="section-label" style={{ margin: 0 }}>Planned ({upcoming.length})</div>

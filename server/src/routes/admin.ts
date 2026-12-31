@@ -7,8 +7,9 @@ import { mailConfigured } from "../lib/mail.js";
 import { isOwner } from "./auth.js";
 import { getSecret, getSetting, setSetting } from "../lib/settings.js";
 import { checkMetaApp } from "../lib/meta.js";
+import { checkGoogleApp } from "../lib/youtube.js";
 import { FAL_TOP_UP_URL, falBalance, falLowAt, saveFalBillingKey } from "../lib/falBalance.js";
-import { PUBLIC_URL, callbackUrl } from "../lib/socialLinks.js";
+import { PUBLIC_URL, callbackUrl, youtubeCallbackUrl } from "../lib/socialLinks.js";
 
 // VIDORA admin control center: sales, users, videos and costs, for the owner accounts (OWNER_EMAILS) only. Everyone else
 // gets 404, as if it didn't exist. Credits are worth about 1 US cent of fal.ai video each (25 credits = a 5-second 480p
@@ -142,10 +143,14 @@ const autopostSchema = z.object({
   secret: z.string().trim().regex(/^[a-f0-9]{32}$/i, "The App secret is 32 letters and numbers (Meta app → App settings → Basic → Show).").optional(),
   public: z.boolean().optional(),
   clear: z.boolean().optional(),
+  googleClientId: z.string().trim().regex(/^[\w.-]{10,200}\.apps\.googleusercontent\.com$/, "The Client ID ends in .apps.googleusercontent.com (Google Cloud → APIs & Services → Credentials).").optional(),
+  googleSecret: z.string().trim().min(10, "Paste the whole client secret.").max(200).optional(),
+  clearGoogle: z.boolean().optional(),
 });
 async function autopostInfo() {
-  const [appId, secretSet, pub, accounts, people, waiting, posted, failed] = await Promise.all([
+  const [appId, secretSet, pub, googleClientId, googleSecretSet, accounts, people, waiting, posted, failed] = await Promise.all([
     getSetting("meta_app_id"), getSecret("meta_app_secret").then((s) => !!s), getSetting("autopost_public"),
+    getSetting("google_client_id"), getSecret("google_client_secret").then((s) => !!s),
     db.socialAccount.count(), db.socialAccount.groupBy({ by: ["userId"] }).then((r) => r.length),
     db.socialPost.count({ where: { status: "scheduled" } }), db.socialPost.count({ where: { status: "posted" } }), db.socialPost.count({ where: { status: "failed" } }),
   ]);
@@ -153,6 +158,7 @@ async function autopostInfo() {
   return {
     appId: process.env.META_APP_ID || appId, secretSet: !!process.env.META_APP_SECRET || secretSet, fromEnv: !!process.env.META_APP_ID,
     public: pub === "1",
+    google: { clientId: process.env.GOOGLE_CLIENT_ID || googleClientId, secretSet: !!process.env.GOOGLE_CLIENT_SECRET || googleSecretSet, fromEnv: !!process.env.GOOGLE_CLIENT_ID, redirect: youtubeCallbackUrl(), origin: site },
     urls: { redirect: callbackUrl(), deauthorize: callbackUrl().replace(/callback$/, "deauthorize"), dataDeletion: callbackUrl().replace(/callback$/, "data-deletion"), privacy: `${site}/privacy.html`, terms: `${site}/terms.html`, site },
     stats: { accounts, people, waiting, posted, failed },
   };
@@ -161,7 +167,21 @@ adminRouter.get("/autopost", async (_req, res) => { res.json(await autopostInfo(
 adminRouter.post("/autopost", async (req: AuthedRequest, res) => {
   const b = autopostSchema.safeParse(req.body ?? {});
   if (!b.success) { res.status(400).json({ error: b.error.issues[0]?.message ?? "Check the values." }); return; }
-  const { appId, secret, public: pub, clear } = b.data;
+  const { appId, secret, public: pub, clear, googleClientId, googleSecret, clearGoogle } = b.data;
+  if (clearGoogle) {
+    await setSetting("google_client_id", null); await setSetting("google_client_secret", null);
+    console.log(`[admin] ${req.userId} removed the Google (YouTube) keys`);
+    res.json(await autopostInfo()); return;
+  }
+  if (googleClientId || googleSecret) {
+    const id = googleClientId ?? (await getSetting("google_client_id")), sec = googleSecret ?? (await getSecret("google_client_secret"));
+    if (!id || !sec) { res.status(400).json({ error: "Enter both the Client ID and the Client secret." }); return; }
+    let ok = false;
+    try { ok = await checkGoogleApp(id, sec, youtubeCallbackUrl()); } catch { /* answered below */ }
+    if (!ok) { res.status(400).json({ error: "Google didn't accept that Client ID and secret together. Copy them again from Credentials → your OAuth client (type: Web application)." }); return; }
+    await setSetting("google_client_id", id); await setSetting("google_client_secret", sec, true);
+    console.log(`[admin] ${req.userId} saved the Google (YouTube) keys`);
+  }
   if (clear) {
     await setSetting("meta_app_id", null); await setSetting("meta_app_secret", null); await setSetting("autopost_public", null);
     console.log(`[admin] ${req.userId} removed the Meta app keys`);

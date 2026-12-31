@@ -6,11 +6,12 @@ import { requireAuth, type AuthedRequest } from "../lib/auth.js";
 import { isOwner } from "./auth.js";
 import { readFile } from "../lib/storage.js";
 import { getSetting, seal } from "../lib/settings.js";
-import { PUBLIC_URL, callbackUrl, hmac, same } from "../lib/socialLinks.js";
+import { PUBLIC_URL, callbackUrl, hmac, same, youtubeCallbackUrl } from "../lib/socialLinks.js";
 import { friendlyMetaError, listPages, loginUrl, metaApp, metaUser, parseSignedRequest, userTokenFromCode } from "../lib/meta.js";
 import { kickAutopost } from "../worker/autopost.js";
+import { friendlyYouTubeError, googleApp, loginUrl as youtubeLoginUrl, myChannels, tokensFromCode } from "../lib/youtube.js";
 
-// Auto-posting finished adverts to the customer's own Facebook Pages and Instagram accounts.
+// Auto-posting finished adverts to the customer's own Facebook Pages, Instagram accounts and YouTube channels.
 // Until Meta approves the app, only owners see it; the owner switches it on for everyone in the control center.
 export const socialRouter = Router();
 
@@ -77,6 +78,39 @@ socialRouter.get("/facebook/callback", async (req, res) => {
   }
 });
 
+// ---- Connecting YouTube (the browser goes to Google and comes back here) ----
+socialRouter.get("/youtube/callback", async (req, res) => {
+  const state = String(req.query.state ?? "");
+  const [userId, exp, nonce, sig] = state.split(".");
+  if (!userId || !exp || !nonce || !sig || !same(sig, hmac(`yt.${userId}.${exp}.${nonce}`)) || Number(exp) * 1000 < Date.now()) {
+    back(res, { autopost: "error", why: "That connection link expired. Please press Connect YouTube again." }); return;
+  }
+  if (req.query.error || !req.query.code) {
+    back(res, { autopost: "error", why: "YouTube wasn't connected (it was cancelled)." }); return;
+  }
+  try {
+    const app = await googleApp();
+    if (!app) { back(res, { autopost: "error", why: "YouTube posting isn't set up yet." }); return; }
+    const t = await tokensFromCode(app, String(req.query.code), youtubeCallbackUrl());
+    if (!t.refresh) { back(res, { autopost: "error", why: "Google didn't give VIDORA lasting access. Connect YouTube again and allow it." }); return; }
+    const channels = await myChannels(t.access);
+    if (!channels.length) { back(res, { autopost: "error", why: "This Google account has no YouTube channel yet. Create one on youtube.com, then connect again." }); return; }
+    const sealed = seal(t.refresh);
+    for (const c of channels) {
+      await db.socialAccount.upsert({
+        where: { userId_platform_accountId: { userId, platform: "youtube", accountId: c.id } },
+        create: { userId, platform: "youtube", accountId: c.id, name: c.title, pictureUrl: c.picture ?? null, pageId: c.id, metaUserId: `google:${c.id}`, tokenSealed: sealed },
+        update: { name: c.title, pictureUrl: c.picture ?? null, tokenSealed: sealed },
+      });
+    }
+    console.log(`[autopost] ${userId} connected ${channels.length} YouTube channel(s)`);
+    back(res, { autopost: "connected", n: String(channels.length) });
+  } catch (err) {
+    console.error("[autopost] youtube connect:", err instanceof Error ? err.message : err);
+    back(res, { autopost: "error", why: friendlyYouTubeError(err) });
+  }
+});
+
 // Meta calls these when someone removes VIDORA from their Facebook settings or asks for their data to be deleted:
 // every Page and Instagram account they connected (and its saved key) is deleted.
 const form = express.urlencoded({ extended: false, limit: "16kb" });
@@ -111,21 +145,27 @@ authed.get("/status", async (req: AuthedRequest, res, next) => {
   try {
     const open = await autopostOpenTo(req.userId!);
     if (!open) { res.json({ available: false }); return; }
-    const [app, accounts, posts] = await Promise.all([
-      metaApp(),
+    const [app, yt, accounts, posts] = await Promise.all([
+      metaApp(), googleApp(),
       db.socialAccount.findMany({ where: { userId: req.userId! }, orderBy: [{ platform: "asc" }, { name: "asc" }] }),
       db.socialPost.findMany({ where: { userId: req.userId! }, orderBy: { scheduledAt: "desc" }, take: 40, include: { account: { select: { platform: true, name: true } } } }),
     ]);
-    res.json({ available: true, ready: !!app, accounts: accounts.map(accountView), posts: posts.map(postView) });
+    res.json({ available: true, ready: !!app, youtubeReady: !!yt, accounts: accounts.map(accountView), posts: posts.map(postView) });
   } catch (err) { next(err); }
 });
 
 authed.post("/connect", async (req: AuthedRequest, res, next) => {
   try {
     if (!(await autopostOpenTo(req.userId!))) { res.status(404).json({ error: "Not found." }); return; }
+    const exp = String(Math.floor(Date.now() / 1000) + 15 * 60), nonce = randomBytes(9).toString("base64url");
+    if (req.body?.platform === "youtube") {
+      const g = await googleApp();
+      if (!g) { res.status(503).json({ error: "YouTube posting is being set up. Please check back soon." }); return; }
+      const state = `${req.userId}.${exp}.${nonce}.${hmac(`yt.${req.userId}.${exp}.${nonce}`)}`;
+      res.json({ url: youtubeLoginUrl(g.clientId, youtubeCallbackUrl(), state) }); return;
+    }
     const app = await metaApp();
     if (!app) { res.status(503).json({ error: "Auto-posting is being set up. Please check back soon." }); return; }
-    const exp = String(Math.floor(Date.now() / 1000) + 15 * 60), nonce = randomBytes(9).toString("base64url");
     const state = `${req.userId}.${exp}.${nonce}.${hmac(`${req.userId}.${exp}.${nonce}`)}`;
     res.json({ url: loginUrl(app.appId, callbackUrl(), state) });
   } catch (err) { next(err); }
@@ -137,7 +177,8 @@ authed.delete("/accounts/:id", async (req: AuthedRequest, res) => {
   res.json({ ok: true });
 });
 
-const LIMITS: Record<string, number> = { facebook: 5000, instagram: 2200 };
+const LIMITS: Record<string, number> = { facebook: 5000, instagram: 2200, youtube: 5000 };
+const NAMES: Record<string, string> = { facebook: "Facebook", instagram: "Instagram", youtube: "YouTube" };
 const scheduleSchema = z.object({
   jobId: z.string().min(1).max(60),
   when: z.string().datetime({ offset: true }).nullable().optional(),
@@ -160,7 +201,8 @@ authed.post("/posts", async (req: AuthedRequest, res, next) => {
     const byId = new Map(accounts.map((a) => [a.id, a]));
     for (const i of items) {
       const a = byId.get(i.accountId)!;
-      if (i.caption.length > (LIMITS[a.platform] ?? 2200)) { res.status(400).json({ error: `The ${a.platform === "instagram" ? "Instagram" : "Facebook"} caption is too long (${LIMITS[a.platform]} letters at most).` }); return; }
+      if (i.caption.length > (LIMITS[a.platform] ?? 2200)) { res.status(400).json({ error: `The ${NAMES[a.platform] ?? a.platform} caption is too long (${LIMITS[a.platform]} letters at most).` }); return; }
+      if (a.platform === "youtube" && !i.caption.trim()) { res.status(400).json({ error: "Give the YouTube video a title (the first line)." }); return; }
     }
     const pending = await db.socialPost.count({ where: { userId: req.userId!, status: "scheduled" } });
     if (pending + items.length > 100) { res.status(429).json({ error: "You have 100 posts waiting already. Cancel some first." }); return; }

@@ -298,12 +298,14 @@ function AutopostSettings() {
   const [d, setD] = useState<api.AutopostSettings | null>(null);
   const [appId, setAppId] = useState("");
   const [secret, setSecret] = useState("");
+  const [gId, setGId] = useState("");
+  const [gSecret, setGSecret] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ text: string; bad?: boolean } | null>(null);
-  useEffect(() => { api.adminAutopost().then((r) => { setD(r); setAppId(r.appId ?? ""); }, () => setNote({ text: "Couldn't load the settings.", bad: true })); }, []);
+  useEffect(() => { api.adminAutopost().then((r) => { setD(r); setAppId(r.appId ?? ""); setGId(r.google?.clientId ?? ""); }, () => setNote({ text: "Couldn't load the settings.", bad: true })); }, []);
   const save = async (b: Parameters<typeof api.saveAdminAutopost>[0], ok: string) => {
     setBusy(true); setNote(null);
-    try { const r = await api.saveAdminAutopost(b); setD(r); setSecret(""); setNote({ text: ok }); }
+    try { const r = await api.saveAdminAutopost(b); setD(r); setSecret(""); setGSecret(""); setNote({ text: ok }); }
     catch (e) { setNote({ text: e instanceof api.ApiError ? e.message : "Couldn't save.", bad: true }); }
     finally { setBusy(false); }
   };
@@ -359,6 +361,25 @@ function AutopostSettings() {
         if (!d.public && !window.confirm("Show Auto-post to every customer? Do this only after Meta has approved the app.")) return;
         void save({ public: !d.public }, d.public ? "Auto-post is now for owner accounts only." : "Auto-post is now shown to every customer.");
       }}>{d.public ? "Hide Auto-post from customers" : "Show Auto-post to every customer"}</Button>
+      <div className="section-label" style={{ margin: 0 }}>YouTube · {d.google?.clientId && d.google.secretSet ? "keys saved" : "not set up yet"}</div>
+      <ol className="plan-row-desc" style={{ margin: 0, paddingLeft: 18, whiteSpace: "normal", display: "grid", gap: 6 }}>
+        <li>Open console.cloud.google.com with your Google login and create a project named VIDORA AI.</li>
+        <li>APIs &amp; Services → Library: turn on YouTube Data API v3.</li>
+        <li>OAuth consent screen (Google Auth Platform): External, app name VIDORA AI, your support email, the privacy policy and terms pages above, and the scopes youtube.upload and youtube.readonly. Add your own Gmail as a test user.</li>
+        <li>Credentials → Create credentials → OAuth client ID → Web application. Add this as an Authorised JavaScript origin, and this as an Authorised redirect URI:</li>
+      </ol>
+      {d.google && <><Url label="Authorised JavaScript origin" url={d.google.origin} /><Url label="Authorised redirect URI" url={d.google.redirect} /></>}
+      <ol start={5} className="plan-row-desc" style={{ margin: 0, paddingLeft: 18, whiteSpace: "normal", display: "grid", gap: 6 }}>
+        <li>Copy the Client ID and Client secret into the boxes below (they go straight to the server, encrypted). Then open a finished advert → Post it for me → Connect YouTube.</li>
+        <li>Until Google audits the project, YouTube keeps uploads from it private: you make each one public in YouTube Studio. To lift that, fill in Google's YouTube API audit form (it asks for a screen recording of Post it for me).</li>
+      </ol>
+      {d.google?.fromEnv ? <p className="disclaimer-note" style={{ margin: 0 }}>The keys are set on the server (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).</p> : <>
+        <input style={field} value={gId} onChange={(e) => setGId(e.target.value.trim())} placeholder="Client ID (ends in .apps.googleusercontent.com)" aria-label="Google Client ID" autoComplete="off" />
+        <input style={field} type="password" value={gSecret} onChange={(e) => setGSecret(e.target.value.trim())} placeholder={d.google?.secretSet ? "Client secret saved · paste a new one to change it" : "Client secret"} aria-label="Google Client secret" autoComplete="off" />
+        <Button variant="primary" full disabled={busy || !gId || (!gSecret && !d.google?.secretSet)} onClick={() => save(gSecret ? { googleClientId: gId, googleSecret: gSecret } : { googleClientId: gId }, "Saved. Google accepted the keys.")}>{busy ? "Checking with Google…" : "Check and save the YouTube keys"}</Button>
+        {d.google?.clientId && d.google.secretSet && <button className="link-btn" style={{ justifySelf: "start", color: bad }} disabled={busy} onClick={() => { if (window.confirm("Remove the YouTube keys? Nobody can connect YouTube or upload until new keys are saved.")) void save({ clearGoogle: true }, "YouTube keys removed."); }}>Remove the YouTube keys</button>}
+      </>}
+
 
       {note && <p className="plan-row-desc" style={{ margin: 0, whiteSpace: "normal", color: note.bad ? bad : good }}>{note.text}</p>}
       {ready && !d.fromEnv && <button className="link-btn" style={{ justifySelf: "start", color: bad }} disabled={busy} onClick={() => { if (window.confirm("Remove the Meta app keys? Nobody can connect or post until new keys are saved.")) void save({ clear: true }, "Keys removed."); }}>Remove the keys</button>}
