@@ -1,3 +1,4 @@
+import { inPlayApp } from "../lib/storeMode";
 import { useEffect, useRef, useState } from "react";
 import { BrandKitPicker } from "../components/BrandKit";
 import { useStore } from "../lib/store";
@@ -343,7 +344,7 @@ export function Director() {
               {presenterProblem && <span className="plan-row-desc" style={{ color: "var(--warn, #F5B83D)" }}>{presenterProblem}</span>}
               {scenes.some((s) => s.shot.trim().length < 10) && <span className="plan-row-desc" style={{ color: "var(--warn, #F5B83D)" }}>Describe every scene in a few words (at least 10 letters) before filming.</span>}
               {!res.ready ? <span className="plan-row-desc">Real AI filming is being switched on. You can plan now and film shortly.</span>
-                : total > balance ? <Button variant="secondary" full disabled>Not enough credits. Top up first</Button>
+                : total > balance ? <Button variant="secondary" full disabled>{inPlayApp ? "Not enough credits" : "Not enough credits. Top up first"}</Button>
                 : <Button variant="primary" full disabled={scenes.some((s) => s.shot.trim().length < 10) || !!presenterProblem} onClick={film}>Film it · {total} credits</Button>}
             </div>
           </div>

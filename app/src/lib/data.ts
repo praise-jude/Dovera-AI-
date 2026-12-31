@@ -1,3 +1,4 @@
+import { inPlayApp } from "./storeMode";
 import type { SceneData } from "./types";
 
 export const SCENES: SceneData[] = [
@@ -119,7 +120,7 @@ export const SCREEN_META: Record<string, { title: string; subtitle: string }> = 
   slideshow: { title: "Photo Slideshow", subtitle: "Real generation — no simulation" },
   "text-to-video": { title: "Prompt → Video", subtitle: "Real AI video generation" },
   "music-library": { title: "My Music & Sounds", subtitle: "Your uploads, real storage" },
-  billing: { title: "Credits", subtitle: "Pay from your Royalman Cloud wallet" },
+  billing: { title: "Credits", subtitle: inPlayApp ? "Your balance" : "Pay from your Royalman Cloud wallet" },
   account: { title: "Account", subtitle: "Sign up, log in, switch devices" },
   admin: { title: "Control center", subtitle: "Sales, users, videos and costs" },
   autopost: { title: "Auto-post", subtitle: "Facebook and Instagram" },

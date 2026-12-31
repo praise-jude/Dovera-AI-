@@ -1,3 +1,4 @@
+import { inPlayApp } from "../lib/storeMode";
 import { useState } from "react";
 import { useStore } from "../lib/store";
 import { Button, Chip } from "../components/ui";
@@ -96,7 +97,7 @@ export function Home() {
             {total > ready.res.credits ? (
               <>
                 <p className="plan-row-desc" style={{ color: "var(--warn, #F5B83D)", whiteSpace: "normal", margin: 0 }}>This video needs {total} credits and you have {ready.res.credits}.</p>
-                <Button variant="primary" onClick={() => go("billing")}>Buy credits</Button>
+                {inPlayApp ? <Button variant="secondary" onClick={() => go("director")}>Make it shorter</Button> : <Button variant="primary" onClick={() => go("billing")}>Buy credits</Button>}
               </>
             ) : (
               <Button variant="primary" onClick={film} disabled={starting || !ready.res.ready}>{starting ? "Starting…" : `🎬 Film it · ${total} credits`}</Button>

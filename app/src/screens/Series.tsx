@@ -1,3 +1,4 @@
+import { inPlayApp } from "../lib/storeMode";
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { useStore } from "../lib/store";
 import { Button, Chip } from "../components/ui";
@@ -313,7 +314,7 @@ function EpisodeEditor({ home, s, part, initial, onBack, startEpisode }: {
   }, [scenes, s.cast]);
   const film = () => {
     if (scenes.some((x) => x.shot.trim().length < 10)) { setErr("Describe every scene in a few words."); return; }
-    if (total > home.credits) { setErr(`This part needs ${total} credits and you have ${home.credits}. Buy credits, use 480p, or make it shorter.`); return; }
+    if (total > home.credits) { setErr(`This part needs ${total} credits and you have ${home.credits}. ${inPlayApp ? "Use 480p, or make it shorter." : "Buy credits, use 480p, or make it shorter."}`); return; }
     void startEpisode(s.id, { part, title, summary: initial.summary, scenes, extras: usedExtras, resolution: quality, narrator: "deep", posts: initial.posts });
   };
   return (

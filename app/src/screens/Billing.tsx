@@ -4,6 +4,7 @@ import { Button } from "../components/ui";
 import { useStore } from "../lib/store";
 import { SaveAccountReminder } from "../components/SaveAccount";
 import { InviteFriends } from "../components/InviteFriends";
+import { inPlayApp } from "../lib/storeMode";
 
 // Buy credits: packs are paid on royalmancloud.com from the Royalman Cloud wallet (one place for every payment).
 // The credits go to the Vidora account with the customer's Royalman email, the one "Open Vidora" there signs in to.
@@ -60,7 +61,7 @@ export function Billing() {
 
   return (
     <div className="screen billing-screen vup">
-      <SaveAccountReminder why="Credits you buy are kept on your account, which is only on this device right now." />
+      <SaveAccountReminder why={inPlayApp ? "Your credits are kept on your account, which is only on this device right now." : "Credits you buy are kept on your account, which is only on this device right now."} />
       <div className="card billing-status-card">
         <div className="billing-plan-meta">Your balance</div>
         <div className="billing-plan-name">{data ? `${data.credits.toLocaleString()} credits` : "…"}</div>
@@ -69,7 +70,11 @@ export function Billing() {
 
       {note && <p className="disclaimer-note" style={{ margin: "12px 2px" }}>{note}</p>}
 
-      {!owner && data && (
+      {!owner && data && inPlayApp && (
+        <Button variant="secondary" full onClick={() => { setNote(null); load(); }} style={{ marginTop: 10 }}>Refresh my balance</Button>
+      )}
+
+      {!owner && data && !inPlayApp && (
         <>
           <div className="section-label">Buy credits</div>
           <div style={{ display: "grid", gap: 10 }}>
@@ -98,7 +103,7 @@ export function Billing() {
 
       {error && <p className="disclaimer-note" style={{ color: "var(--danger)", marginTop: 12 }}>{error}</p>}
 
-      {!owner && data && <InviteFriends />}
+      {!owner && data && !inPlayApp && <InviteFriends />}
 
       <div className="section-label">Need help?</div>
       <div style={{ display: "grid", gap: 8 }}>
