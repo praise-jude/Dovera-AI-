@@ -306,8 +306,8 @@ export async function runDirectorJob(jobId: string): Promise<void> {
       if (speaker) {
         try {
           const raw = join(workDir, `voice-${i}-raw.wav`), fit = join(workDir, `voice-${i}.wav`), full = join(workDir, `pres-${i}.wav`);
-          await writeFile(raw, await speak(sc.voice, speaker.voice as CastVoiceId, fetch, p.language ?? "en", sc.mood || "natural"));
-          await fitVoice(raw, fit); voiceFile = fit;
+          if (!existsSync(fit)) { await writeFile(raw, await speak(sc.voice, speaker.voice as CastVoiceId, fetch, p.language ?? "en", sc.mood || "natural")); await fitVoice(raw, fit); }
+          voiceFile = fit;
           if (faces.has(speaker.id)) {
             await padTo(fit, full, SCENE_SECONDS);
             const snd = await shareFile(full, "wav"); shared.push(snd.name);
@@ -328,7 +328,8 @@ export async function runDirectorJob(jobId: string): Promise<void> {
         if (!got.ok) return null;
         const file = join(workDir, `scene-${i}.mp4`);
         await writeFile(file, Buffer.from(await got.arrayBuffer()));
-        return { file, caption: sc.caption, voice: sc.voice ?? "", voiceFile, cost: p.series!.creditsCast, ratio: p.ratio };
+        const recorded = join(workDir, `voice-${i}.wav`);
+        return { file, caption: sc.caption, voice: sc.voice ?? "", voiceFile: voiceFile ?? (sc.voice?.trim() && existsSync(recorded) ? recorded : undefined), cost: p.series!.creditsCast, ratio: p.ratio };
       } catch (err) { console.error(`[director ${jobId}] scene ${i + 1} filming the picture:`, err); if (isStopError(err)) throw err; return null; }
     };
     // A picture drama scene: its picture (the characters' faces, a plain picture, or the scene before's picture), moved
@@ -372,7 +373,8 @@ export async function runDirectorJob(jobId: string): Promise<void> {
       if (!still) return null;
       const file = join(workDir, `scene-${i}.mp4`);
       await moveStill(still.file, file, sz, MOVES[i % MOVES.length]);
-      return { file, caption: sc.caption, voice: sc.voice ?? "", cost: PICTURE_PRICES[still.kind], ratio: p.ratio };
+      const recorded = join(workDir, `voice-${i}.wav`);
+      return { file, caption: sc.caption, voice: sc.voice ?? "", ...(sc.voice?.trim() && existsSync(recorded) ? { voiceFile: recorded } : {}), cost: PICTURE_PRICES[still.kind], ratio: p.ratio };
     };
     const presentOne = async (i: number): Promise<Clip> => {
       const sc = p.scenes[i];
@@ -469,6 +471,28 @@ export async function runDirectorJob(jobId: string): Promise<void> {
       done++;
       await setJob(jobId, { status: "GENERATING", progress: Math.round(5 + (done / p.scenes.length) * 80), statusMessage: `Filmed ${done} of ${p.scenes.length} scenes` }).catch(() => {});
     };
+    // 0. Every voice line is recorded BEFORE anything is paid for: the free voice service has a small daily limit, and
+    // a drama or advert with silent lines isn't worth the pictures. If a line can't be recorded, nothing is filmed and
+    // every credit goes back. (Another size reuses the advert's voices, so nothing is recorded.)
+    if ((p.voice || p.series) && !p.resize) {
+      const need = p.scenes.map((sc, i) => ({ sc, i })).filter(({ sc, i }) => filming(i) && sc.voice?.trim() && !existsSync(join(workDir, `voice-${i}.wav`)));
+      if (need.length) {
+        await setJob(jobId, { status: "GENERATING", progress: 3, statusMessage: "Recording the voices" }).catch(() => {});
+        let k = 0, failed = 0;
+        await Promise.all(Array.from({ length: Math.min(2, need.length) }, async () => {
+          while (k < need.length && !failed) {
+            const { sc, i } = need[k++];
+            const who = p.series ? (castOf(sc.speaker) ?? p.series.extras?.find((e) => e.id === sc.extra)) : undefined;
+            const raw = join(workDir, `voice-${i}-raw.wav`), fit = join(workDir, `voice-${i}.wav`);
+            try {
+              await writeFile(raw, await speak(sc.voice, who ? (who.voice as CastVoiceId) : (p.voice ?? "deep"), fetch, p.language ?? "en", who ? sc.mood || "natural" : ""));
+              await fitVoice(raw, fit);
+            } catch (err) { failed++; console.error(`[director ${jobId}] voice line ${i + 1} (before filming):`, err); }
+          }
+        }));
+        if (failed) throw new UserFacingError("The voices couldn't be recorded right now (the free voice service has a daily limit). Nothing was filmed and your credits were given back — please try again later, or make it with no voice.");
+      }
+    }
     await setJob(jobId, { status: "GENERATING", progress: 5, statusMessage: p.resize ? `Making the ${SHAPE_NAME[p.ratio]} version` : p.refilm ? `Re-filming scene ${target + 1}` : `Filming ${p.scenes.length} scenes` });
     await Promise.all(Array.from({ length: Math.min(3, p.scenes.length) }, async () => {
       while (!stop && next < p.scenes.length) {
