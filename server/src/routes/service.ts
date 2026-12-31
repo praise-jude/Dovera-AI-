@@ -6,6 +6,15 @@ import { packs } from "./billing.js";
 import { isOwner } from "./auth.js";
 import { userForEmail } from "../lib/royalman.js";
 import { rewardReferral } from "../lib/referrals.js";
+import { z } from "zod";
+import { waitUntil } from "@vercel/functions";
+import { isFalConfigured } from "../lib/fal.js";
+import { planVideo, SCENE_SECONDS } from "../lib/planner.js";
+import { blockedReason } from "../lib/promptGuard.js";
+import { runDirectorJob, type DirectorParams } from "../worker/director.js";
+import { creditsPerScene } from "./director.js";
+import { readFile } from "../lib/storage.js";
+import { LANG_IDS, type LangId } from "../lib/languages.js";
 
 // For the Royalman Cloud admin control center (royalmancloud.com admin → Vidora), server to server: a read-only
 // summary of sales, users, videos and the fal.ai balance. Only a request with the shared token VIDORA_SERVICE_TOKEN
@@ -76,4 +85,71 @@ serviceRouter.post("/credit", async (req, res) => {
 serviceRouter.get("/credit/:reference", async (req, res) => {
   const p = await db.payment.findUnique({ where: { reference: String(req.params.reference) } });
   res.json({ found: !!p && p.status === "success" });
+});
+
+// ---- Royalman AI API: videos (royalmancloud.com POST /api/v1/ai/videos) ----
+// The developer has paid Royalman from their wallet. The Director films it in the Vidora account with their email
+// (so it's in their Vidora app too). No Vidora credits move (creditsEstimated 0, so nothing is refunded here):
+// Royalman gives back the naira for any scene that couldn't be filmed (scenes vs scenesFilmed below).
+const videoSchema = z.object({
+  email: z.string().email().max(200),
+  name: z.string().max(80).optional(),
+  reference: z.string().regex(/^rcv_[a-z0-9]{8,64}$/),
+  idea: z.string().trim().min(5).max(3000),
+  seconds: z.number().int().min(SCENE_SECONDS).max(60).refine((n) => n % SCENE_SECONDS === 0),
+  ratio: z.enum(["9:16", "16:9", "1:1"]).default("9:16"),
+  resolution: z.enum(["480p", "720p"]).default("480p"),
+  language: z.enum(LANG_IDS as [LangId, ...LangId[]]).default("en"),
+  voice: z.boolean().default(true),
+});
+const apiJob = (reference: string) => db.job.findFirst({ where: { params: { path: ["apiRef"], equals: reference } }, include: { resultAsset: true } });
+function videoOut(job: NonNullable<Awaited<ReturnType<typeof apiJob>>>) {
+  const p = job.params as unknown as DirectorParams & { apiRef: string };
+  const scenes = p.scenes.length;
+  const filmed = job.status === "COMPLETED" ? Math.min(scenes, Math.round((job.creditsCharged ?? 0) / (p.creditsPerScene || 1))) : 0;
+  return { reference: p.apiRef, status: job.status, progress: job.progress ?? 0, message: job.statusMessage ?? "", error: job.status === "FAILED" ? (job.error ?? "failed") : null,
+    title: p.title, scenes, scenesFilmed: filmed, seconds: scenes * SCENE_SECONDS, ready: job.status === "COMPLETED" && !!job.resultAsset, sizeBytes: job.resultAsset?.sizeBytes ?? null };
+}
+
+serviceRouter.post("/video", async (req, res) => {
+  const b = videoSchema.safeParse(req.body ?? {});
+  if (!b.success) { res.status(400).json({ error: "bad request" }); return; }
+  const d = b.data;
+  const had = await apiJob(d.reference);
+  if (had) { res.json({ ...videoOut(had), again: true }); return; }
+  if (!isFalConfigured()) { res.status(503).json({ error: "video isn't available right now" }); return; }
+  const blocked = blockedReason(d.idea);
+  if (blocked) { res.status(422).json({ error: blocked, refused: true }); return; }
+  const plan = await planVideo(d.idea, d.seconds, { ratio: d.ratio, language: d.language });
+  const scenes = plan.scenes.slice(0, d.seconds / SCENE_SECONDS);
+  const blockedPlan = blockedReason(...scenes.map((s) => s.shot), ...scenes.map((s) => s.caption), ...scenes.map((s) => s.voice), plan.title);
+  if (blockedPlan) { res.status(422).json({ error: blockedPlan, refused: true }); return; }
+  const user = await userForEmail(d.email.toLowerCase(), d.name ?? "");
+  const project = await db.project.create({ data: { userId: user.id, name: (plan.title || "API video").slice(0, 100) } });
+  const params = { director: true, idea: d.idea, title: plan.title || "API video", scenes, ratio: d.ratio, resolution: d.resolution, language: d.language,
+    ...(d.voice ? { voice: "deep" } : {}), creditsPerScene: creditsPerScene(d.resolution), apiRef: d.reference, via: "royalman-ai-api" };
+  const job = await db.job.create({ data: { projectId: project.id, type: "TEXT_TO_VIDEO", provider: "fal", status: "QUEUED", statusMessage: "Waiting to start", params: params as object, creditsEstimated: 0 } });
+  // No "your video is ready" email: the developer's app asks for the status.
+  waitUntil(runDirectorJob(job.id));
+  res.status(202).json(videoOut({ ...job, resultAsset: null }));
+});
+
+serviceRouter.get("/video/:reference", async (req, res) => {
+  const job = await apiJob(String(req.params.reference));
+  if (!job) { res.status(404).json({ error: "not found" }); return; }
+  res.json(videoOut(job));
+});
+
+serviceRouter.get("/video/:reference/file", async (req, res) => {
+  const job = await apiJob(String(req.params.reference));
+  if (!job?.resultAsset) { res.status(404).json({ error: "not ready" }); return; }
+  const result = await readFile(job.resultAsset.storagePath, req.headers.range);
+  if (!result) { res.status(404).json({ error: "file missing" }); return; }
+  res.status(result.status);
+  res.setHeader("Content-Type", job.resultAsset.mimeType);
+  res.setHeader("Accept-Ranges", "bytes");
+  if (result.contentRange) res.setHeader("Content-Range", result.contentRange);
+  if (result.contentLength) res.setHeader("Content-Length", result.contentLength);
+  const { Readable } = await import("node:stream");
+  Readable.fromWeb(result.stream as import("node:stream/web").ReadableStream).pipe(res);
 });
