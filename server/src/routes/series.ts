@@ -9,7 +9,7 @@ import { MAX_SCENES, SCENE_SECONDS } from "../lib/planner.js";
 import { blockedReason } from "../lib/promptGuard.js";
 import { CAST_VOICE_IDS, CAST_VOICES, type CastVoiceId } from "../lib/voice.js";
 import { saveFile, storagePathFor } from "../lib/storage.js";
-import { GENRES, loadSeries, MAX_CAST, MAX_EXTRAS, MAX_SERIES, newId, planEpisode, saveSeries, type Series } from "../lib/series.js";
+import { GENRES, loadSeries, MAX_CAST, MAX_EXTRAS, MAX_SERIES, newId, PICTURE_PRICES, picturePrice, planEpisode, saveSeries, type Series } from "../lib/series.js";
 import { LANG_IDS, type LangId } from "../lib/languages.js";
 import { runDirectorJob, type DirectorParams } from "../worker/director.js";
 import { creditsPerPresenterScene, creditsPerScene } from "./director.js";
@@ -32,6 +32,7 @@ const prices = () => ({
   talk: { "480p": talkPrice("480p"), "720p": talkPrice("720p") },
   cast: { "480p": castPrice("480p"), "720p": castPrice("720p") },
   plain: { "480p": creditsPerScene("480p"), "720p": creditsPerScene("720p") },
+  picture: PICTURE_PRICES, // picture drama: a picture with the characters, a plain picture, a picture shared with the scene before
 });
 
 seriesRouter.get("/", async (req: AuthedRequest, res) => {
@@ -209,6 +210,7 @@ const renderSchema = z.object({
   narrator: z.enum(["deep", "lively", "firm", "bright"]).default("deep"),
   extras: z.array(extraSchema).max(MAX_EXTRAS).default([]),
   posts: z.any().optional(),
+  pictures: z.boolean().default(false), // a picture drama (still pictures with a slow camera move, no AI video)
 });
 seriesRouter.post("/:id/render", async (req: AuthedRequest, res) => {
   const b = renderSchema.safeParse(req.body ?? {});
@@ -230,7 +232,9 @@ seriesRouter.post("/:id/render", async (req: AuthedRequest, res) => {
   });
   const usedExtras = extras.filter((e) => scenes.some((x) => x.extra === e.id));
   const talk = talkPrice(d.resolution), withCast = castPrice(d.resolution), plain = creditsPerScene(d.resolution);
-  const estimate = scenes.reduce((sum, x) => sum + (x.speaker && !x.offCamera ? talk : x.cast.length ? withCast : plain), 0);
+  const estimate = d.pictures
+    ? picturePrice(scenes, ids)
+    : scenes.reduce((sum, x) => sum + (x.speaker && !x.offCamera ? talk : x.cast.length ? withCast : plain), 0);
   const took = await db.user.updateMany({ where: { id: req.userId!, credits: { gte: estimate } }, data: { credits: { decrement: estimate } } });
   if (took.count !== 1) {
     const user = await db.user.findUniqueOrThrow({ where: { id: req.userId! } });
@@ -245,7 +249,7 @@ seriesRouter.post("/:id/render", async (req: AuthedRequest, res) => {
       director: true, idea: s.premise, title: d.title, scenes, ratio: s.ratio, resolution: d.resolution,
       endCard: { text: `Part ${d.part + 1} coming soon`, sub: follow },
       musicAssetId: d.musicAssetId, voice: d.narrator, language: s.language, posts: d.posts, creditsPerScene: plain,
-      series: { seriesId: s.id, title: s.title, part: d.part, cast: s.cast, creditsTalk: talk, creditsCast: withCast, ...(usedExtras.length ? { extras: usedExtras } : {}) },
+      series: { seriesId: s.id, title: s.title, part: d.part, cast: s.cast, creditsTalk: talk, creditsCast: withCast, ...(usedExtras.length ? { extras: usedExtras } : {}), ...(d.pictures ? { pictures: true } : {}) },
     };
     const job = await db.job.create({ data: { projectId: project.id, type: "TEXT_TO_VIDEO", provider: "fal", status: "QUEUED", statusMessage: "Waiting to start", params: params as object, creditsEstimated: estimate } });
     // The episode is remembered (its summary is the next episode's "story so far"); filming the same part again replaces it.

@@ -220,6 +220,16 @@ export async function sceneWithCharacters(faceUrls: string[], prompt: string, ra
   return waitForImage(task);
 }
 
+// A picture drama scene with none of the characters in it (a street, an office, someone from the story who isn't a
+// character): FLUX [schnell], about $0.003 a picture.
+const PLAIN_MODEL = "fal-ai/flux/schnell";
+const PLAIN_SIZE: Record<ImageRatio, string> = { "9:16": "portrait_16_9", "3:4": "portrait_4_3", "16:9": "landscape_16_9", "1:1": "square_hd" };
+export async function plainScenePicture(prompt: string, ratio: ImageRatio): Promise<string> {
+  const body = { prompt: (needsCast(prompt) ? prompt + CAST : prompt) + IMAGE_SAFE, image_size: PLAIN_SIZE[ratio], num_inference_steps: 4, num_images: 1, enable_safety_checker: true };
+  const task = await falFetch<{ status_url: string; response_url: string }>(`${BASE_URL}/${PLAIN_MODEL}`, { method: "POST", body: JSON.stringify(body) });
+  return waitForImage(task);
+}
+
 // A made-up character's face: a head-and-shoulders portrait from a description.
 export async function makeFace(description: string): Promise<string> {
   const prompt = `Head-and-shoulders portrait photo of ${description}, looking at the camera, neutral background, soft even light, sharp focus on the face.`;

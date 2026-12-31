@@ -247,3 +247,27 @@ export function scenePicturePrompt(shot: string, people: CastMember[], speaker?:
   const speak = speaker ? ` ${speaker.name} faces the camera at a slight angle in a medium close-up, face clearly visible, mouth closed.` : "";
   return `${shot}${speak} ${who}. Keep each person's face, hair, skin tone and build exactly as in their picture; change only their pose, clothes and setting to fit the scene.`;
 }
+
+// Picture drama: each scene is a still picture with a slow camera move (no AI video), and every line is heard in the
+// character's own voice. A picture with the characters' faces costs fal $0.04 (FLUX Kontext); a scene with none of
+// them is a cheap plain picture. The second of two scenes in a row with the same characters on screen shares the
+// first one's picture (seen with another camera move), so a part needs about half as many pictures.
+export type PictureKind = "cast" | "plain" | "reuse";
+export const PICTURE_PRICES = { cast: 4, plain: 1, reuse: 0 } as const;
+type PictureScene = { voice?: string; speaker?: string; cast?: string[]; offCamera?: boolean };
+export function pictureCast(sc: PictureScene, known: Set<string>): string[] {
+  const speaker = sc.voice?.trim() && !sc.offCamera && sc.speaker && known.has(sc.speaker) ? [sc.speaker] : [];
+  return [...new Set([...speaker, ...(sc.cast ?? [])])].filter((id) => known.has(id)).slice(0, 3);
+}
+export function picturePlan(scenes: PictureScene[], known: Set<string>): PictureKind[] {
+  const kinds: PictureKind[] = [];
+  const key = (i: number) => pictureCast(scenes[i], known).sort().join(",");
+  scenes.forEach((_s, i) => {
+    const k = key(i);
+    if (!k) kinds.push("plain");
+    else if (i > 0 && kinds[i - 1] === "cast" && key(i - 1) === k) kinds.push("reuse");
+    else kinds.push("cast");
+  });
+  return kinds;
+}
+export const picturePrice = (scenes: PictureScene[], known: Set<string>) => picturePlan(scenes, known).reduce((sum, k) => sum + PICTURE_PRICES[k], 0);

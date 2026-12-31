@@ -290,6 +290,17 @@ function AddCharacter({ home, s, onCancel, onAdded }: { home: api.SeriesHome; s:
   );
 }
 
+// Picture drama (the same rule as the server's lib/series.ts): a scene with characters gets a picture with their
+// faces; the second of two scenes in a row with the same characters shares the first one's picture; a scene with
+// none of them gets a cheap plain picture.
+function pictureKinds(scenes: api.SeriesScene[], known: Set<string>): api.PictureKind[] {
+  const key = (x: api.SeriesScene) => [...new Set([...(x.voice.trim() && !x.offCamera && x.speaker && known.has(x.speaker) ? [x.speaker] : []), ...x.cast])].filter((id) => known.has(id)).slice(0, 3).sort().join(",");
+  const kinds: api.PictureKind[] = [];
+  scenes.forEach((x, i) => { const k = key(x); kinds.push(!k ? "plain" : i > 0 && kinds[i - 1] === "cast" && key(scenes[i - 1]) === k ? "reuse" : "cast"); });
+  return kinds;
+}
+const PICTURE_DEFAULT: Record<api.PictureKind, number> = { cast: 4, plain: 1, reuse: 0 };
+
 function EpisodeEditor({ home, s, part, initial, onBack, startEpisode }: {
   home: api.SeriesHome; s: api.Series; part: number; initial: api.EpisodePlan; onBack: () => void;
   startEpisode: (id: string, input: api.EpisodeRenderInput) => Promise<void>;
@@ -297,13 +308,16 @@ function EpisodeEditor({ home, s, part, initial, onBack, startEpisode }: {
   const [title, setTitle] = useState(initial.title);
   const [scenes, setScenes] = useState<api.SeriesScene[]>(initial.scenes);
   const [quality, setQuality] = useState<"480p" | "720p">("480p");
+  const [pictures, setPictures] = useState(true);
   const [err, setErr] = useState("");
   const setScene = (i: number, patch: Partial<api.SeriesScene>) => setScenes((all) => all.map((x, k) => (k === i ? { ...x, ...patch } : x)));
   const extras = initial.extras ?? [];
   const nameOf = (id: string) => s.cast.find((c) => c.id === id)?.name ?? extras.find((e) => e.id === id)?.name ?? "";
   const onCamera = (x: api.SeriesScene) => !!x.speaker && !!x.voice.trim() && !x.offCamera;
-  const priceOf = (x: api.SeriesScene) => (onCamera(x) ? home.prices.talk[quality] : x.cast.length ? home.prices.cast[quality] : home.prices.plain[quality]);
-  const total = useMemo(() => scenes.reduce((sum, x) => sum + priceOf(x), 0), [scenes, quality]);
+  const kinds = useMemo(() => pictureKinds(scenes, new Set(s.cast.map((c) => c.id))), [scenes, s.cast]);
+  const pictureCost = home.prices.picture ?? PICTURE_DEFAULT;
+  const priceAt = (x: api.SeriesScene, i: number) => pictures ? pictureCost[kinds[i]] : onCamera(x) ? home.prices.talk[quality] : x.cast.length ? home.prices.cast[quality] : home.prices.plain[quality];
+  const total = useMemo(() => scenes.reduce((sum, x, i) => sum + priceAt(x, i), 0), [scenes, quality, pictures, kinds]);
   const usedExtras = extras.filter((e) => scenes.some((x) => x.extra === e.id && x.voice.trim()));
   // Before paying: say so when one face would fill most of the video, or when people in the story aren't characters.
   const sameFace = useMemo(() => {
@@ -314,8 +328,8 @@ function EpisodeEditor({ home, s, part, initial, onBack, startEpisode }: {
   }, [scenes, s.cast]);
   const film = () => {
     if (scenes.some((x) => x.shot.trim().length < 10)) { setErr("Describe every scene in a few words."); return; }
-    if (total > home.credits) { setErr(`This part needs ${total} credits and you have ${home.credits}. ${inPlayApp ? "Use 480p, or make it shorter." : "Buy credits, use 480p, or make it shorter."}`); return; }
-    void startEpisode(s.id, { part, title, summary: initial.summary, scenes, extras: usedExtras, resolution: quality, narrator: "deep", posts: initial.posts });
+    if (total > home.credits) { setErr(`This part needs ${total} credits and you have ${home.credits}. ${pictures ? (inPlayApp ? "Make it shorter." : "Buy credits, or make it shorter.") : inPlayApp ? "Use 480p, or make it shorter." : "Buy credits, use 480p, or make it shorter."}`); return; }
+    void startEpisode(s.id, { part, title, summary: initial.summary, scenes, extras: usedExtras, resolution: quality, narrator: "deep", posts: initial.posts, ...(pictures ? { pictures: true } : {}) });
   };
   return (
     <div className="screen vup" style={{ display: "grid", gap: 10 }}>
@@ -323,17 +337,24 @@ function EpisodeEditor({ home, s, part, initial, onBack, startEpisode }: {
       <div className="plan-card-header" style={{ display: "flex", justifyContent: "space-between" }}><span>Part {part}</span><span className="mono plan-badge">{initial.by === "gemini" ? "AI SCRIPT" : "DRAFT — write the lines"}</span></div>
       <input style={{ ...field, fontWeight: 600 }} value={title} maxLength={100} onChange={(e) => setTitle(e.target.value)} aria-label="Episode title" />
       {initial.summary && <p className="plan-row-desc" style={{ whiteSpace: "normal", margin: 0 }}>{initial.summary}</p>}
+      <div className="answer-chips" style={{ marginLeft: 0 }} role="group" aria-label="How it's made">
+        <Chip selected={pictures} onClick={() => setPictures(true)}>🖼 Picture drama · cheaper</Chip>
+        <Chip selected={!pictures} onClick={() => setPictures(false)}>🎬 Real AI video</Chip>
+      </div>
+      <span className="plan-row-desc" style={{ whiteSpace: "normal" }}>{pictures
+        ? "Each scene is a picture of your characters with a slow camera move, and every line is heard in their own voice. Their lips don't move. Two scenes in a row with the same people share one picture, for free."
+        : "Each scene is filmed as real AI video, and characters can say their lines on camera with their lips moving."}</span>
       {scenes.map((x, i) => (
         <div key={i} className="plan-card" style={{ padding: 10, display: "grid", gap: 6 }}>
           <div className="plan-row-desc" style={{ display: "flex", justifyContent: "space-between" }}>
-            <b>{i === 0 ? "Scene 1 · the hook" : i === scenes.length - 1 ? `Scene ${i + 1} · the cliffhanger` : `Scene ${i + 1}`}</b><span>{priceOf(x)} credits</span>
+            <b>{i === 0 ? "Scene 1 · the hook" : i === scenes.length - 1 ? `Scene ${i + 1} · the cliffhanger` : `Scene ${i + 1}`}</b><span>{pictures && kinds[i] === "reuse" ? "same picture · free" : `${priceAt(x, i)} credit${priceAt(x, i) === 1 ? "" : "s"}`}</span>
           </div>
           <div className="answer-chips" style={{ marginLeft: 0 }} role="group" aria-label="Who speaks">
             <Chip selected={!x.speaker && !x.extra} onClick={() => setScene(i, { speaker: "", extra: "" })}>No one speaks</Chip>
             {s.cast.map((c) => <Chip key={c.id} selected={x.speaker === c.id} onClick={() => setScene(i, { speaker: c.id, extra: "", cast: [...new Set([c.id, ...x.cast])].slice(0, 3) })}>🎤 {c.name}</Chip>)}
             {extras.map((e) => <Chip key={e.id} selected={x.extra === e.id} onClick={() => setScene(i, { speaker: "", extra: e.id, offCamera: false })}>🎤 {e.name} (heard)</Chip>)}
           </div>
-          {x.speaker && (
+          {x.speaker && !pictures && (
             <div className="answer-chips" style={{ marginLeft: 0 }} role="group" aria-label="How the line is shown">
               <Chip selected={!x.offCamera} onClick={() => setScene(i, { offCamera: false })}>On camera (lips move)</Chip>
               <Chip selected={!!x.offCamera} onClick={() => setScene(i, { offCamera: true })}>Heard over the shot</Chip>
@@ -356,17 +377,17 @@ function EpisodeEditor({ home, s, part, initial, onBack, startEpisode }: {
           <textarea style={{ ...field, minHeight: 60 }} value={x.shot} maxLength={900} rows={3} onChange={(e) => setScene(i, { shot: e.target.value })} aria-label={`Scene ${i + 1} picture`} />
         </div>
       ))}
-      <div className="answer-chips" style={{ marginLeft: 0 }}>
+      {!pictures && <div className="answer-chips" style={{ marginLeft: 0 }}>
         <Chip selected={quality === "480p"} onClick={() => setQuality("480p")}>480p · test</Chip>
         <Chip selected={quality === "720p"} onClick={() => setQuality("720p")}>720p · sharper</Chip>
-      </div>
+      </div>}
       {usedExtras.length > 0 && (
         <p className="plan-row-desc" style={{ ...warn, whiteSpace: "normal", margin: 0 }}>
           {usedExtras.map((e) => e.name).join(" and ")} {usedExtras.length === 1 ? "isn't one of your characters" : "aren't your characters"}, so {usedExtras.length === 1 ? "they are" : "they're"} filmed
           from a description and the lines are heard over the picture. To show a face speaking, add them as a character first.
         </p>
       )}
-      {sameFace && (
+      {sameFace && !pictures && (
         <p className="plan-row-desc" style={{ ...warn, whiteSpace: "normal", margin: 0 }}>
           ⚠ {sameFace.c.name} is in {sameFace.inShot} of {scenes.length} scenes{sameFace.talking ? `, talking on camera in ${sameFace.talking}` : ""}. With one face in most
           scenes the video can look the same all the way through. Set some scenes to "No one speaks" or "Heard over the shot", or add the other people in your story as characters.
@@ -375,7 +396,7 @@ function EpisodeEditor({ home, s, part, initial, onBack, startEpisode }: {
       <span className="plan-row-desc"><b className="mono">{total}</b> credits for {scenes.length} scenes · you have <b className="mono">{home.credits}</b>. Scenes that can't be filmed aren't charged.</span>
       {err && <p className="plan-row-desc" style={bad}>{err}</p>}
       <Button variant="primary" onClick={film} disabled={!home.ready}>🎬 Film Part {part}</Button>
-      <span className="plan-row-desc" style={{ whiteSpace: "normal" }}>It takes about 10–25 minutes. You'll get an email when it's ready, with captions and hashtags for TikTok, Facebook and YouTube.</span>
+      <span className="plan-row-desc" style={{ whiteSpace: "normal" }}>It takes about {pictures ? "5–15" : "10–25"} minutes. You'll get an email when it's ready, with captions and hashtags for TikTok, Facebook and YouTube.</span>
     </div>
   );
 }

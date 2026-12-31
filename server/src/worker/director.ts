@@ -10,8 +10,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { db } from "../db.js";
 import { downloadToLocalFile, storagePathFor, uploadLocalFile } from "../lib/storage.js";
-import { createTalkingPhotoTask, FalError, getTaskResult, getTaskStatus, sceneWithCharacters, type FalResolution, type FalTaskHandle } from "../lib/fal.js";
-import { scenePicturePrompt, type CastMember, type Extra } from "../lib/series.js";
+import { createTalkingPhotoTask, FalError, getTaskResult, getTaskStatus, plainScenePicture, sceneWithCharacters, type FalResolution, type FalTaskHandle } from "../lib/fal.js";
+import { PICTURE_PRICES, pictureCast, picturePlan, scenePicturePrompt, type CastMember, type Extra, type PictureKind } from "../lib/series.js";
 import { shareFile, unshareFiles } from "../lib/sharedMedia.js";
 import { SCENE_SECONDS, type PlatformPosts, type Scene } from "../lib/planner.js";
 import { generateViaFal, UserFacingError } from "./textToVideo.js";
@@ -51,7 +51,8 @@ export interface DirectorParams {
   // A series episode: the cast (face pictures and voices), its part number, and the price of a scene where a character
   // speaks on camera (creditsTalk) or is just in the shot (creditsCast). extras: people in this part who aren't in the
   // cast (filmed from their description; their lines are heard in their own voice).
-  series?: { seriesId: string; title: string; part: number; cast: CastMember[]; creditsTalk: number; creditsCast: number; extras?: Extra[] };
+  // pictures: a picture drama (each scene a still picture with a slow camera move, no AI video; see lib/series.ts).
+  series?: { seriesId: string; title: string; part: number; cast: CastMember[]; creditsTalk: number; creditsCast: number; extras?: Extra[]; pictures?: boolean };
 }
 
 // One scene of a finished advert, kept in storage: its clip and its fitted voice line (lipSync: said on camera,
@@ -211,6 +212,23 @@ function preparePhoto(input: string, output: string, sz: { w: number; h: number 
     .output(output).on("end", () => res()).on("error", rej).run());
 }
 
+// Picture drama: a still picture made into a scene-long clip by a slow camera move, done here with ffmpeg (no AI
+// video). The picture is first made twice the frame's size so the move is smooth; the moves take turns scene by
+// scene, so two scenes sharing one picture look different.
+export const MOVES = ["in", "left", "out", "right"] as const;
+export function motionFilter(sz: { w: number; h: number }, move: (typeof MOVES)[number], frames = SCENE_SECONDS * 30): string {
+  const W = sz.w * 2, H = sz.h * 2;
+  const z = move === "in" ? `1+0.12*on/${frames}` : move === "out" ? `1.12-0.12*on/${frames}` : "1.12";
+  const x = move === "left" ? `(iw-iw/zoom)*(1-on/${frames})` : move === "right" ? `(iw-iw/zoom)*on/${frames}` : "(iw-iw/zoom)/2";
+  return `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},zoompan=z='${z}':x='${x}':y='(ih-ih/zoom)/2':d=${frames}:s=${sz.w}x${sz.h}:fps=30,setsar=1`;
+}
+export function moveStill(still: string, out: string, sz: { w: number; h: number }, move: (typeof MOVES)[number]): Promise<void> {
+  const frames = SCENE_SECONDS * 30;
+  return new Promise<void>((res, rej) => ffmpeg(still)
+    .outputOptions(["-vf", motionFilter(sz, move, frames), `-frames:v ${frames}`, "-an", "-c:v libx264", "-preset veryfast", "-crf 20", "-pix_fmt yuv420p", "-threads 1"])
+    .output(out).on("end", () => res()).on("error", rej).run());
+}
+
 // Waits for a fal job (a talking photo takes a few minutes) and returns its video link.
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const FAL_WAIT = { pollMs: 5000, maxMs: 10 * 60 * 1000 };
@@ -313,6 +331,49 @@ export async function runDirectorJob(jobId: string): Promise<void> {
         return { file, caption: sc.caption, voice: sc.voice ?? "", voiceFile, cost: p.series!.creditsCast, ratio: p.ratio };
       } catch (err) { console.error(`[director ${jobId}] scene ${i + 1} filming the picture:`, err); if (isStopError(err)) throw err; return null; }
     };
+    // A picture drama scene: its picture (the characters' faces, a plain picture, or the scene before's picture), moved
+    // slowly. Its line is recorded later with the other voice lines, in the speaker's own voice. null: not made.
+    const kinds: PictureKind[] = p.series?.pictures ? picturePlan(p.scenes, new Set(faces.keys())) : [];
+    const stills = new Map<number, Promise<{ file: string; kind: PictureKind } | null>>();
+    const stillFor = (i: number, own = false): Promise<{ file: string; kind: PictureKind } | null> => {
+      const key = own ? -1 - i : i;
+      if (!stills.has(key)) stills.set(key, (async () => {
+        const sc = p.scenes[i];
+        let kind = own && kinds[i] === "reuse" ? "cast" : kinds[i];
+        // Re-filming one scene makes its own picture (the scene before isn't being made).
+        if (kind === "reuse" && p.refilm) kind = "cast";
+        if (kind === "reuse") {
+          const before = await stillFor(i - 1);
+          if (before?.kind === "cast") return { file: before.file, kind };
+          return stillFor(i, true);
+        }
+        const people = pictureCast(sc, new Set(faces.keys())).map(castOf).filter((c): c is CastMember => !!c);
+        const speaker = sc.voice?.trim() && !sc.offCamera ? people.find((c) => c.id === sc.speaker) : undefined;
+        const extra = sc.extra ? p.series?.extras?.find((e) => e.id === sc.extra) : undefined;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const url = kind === "cast" && people.length
+              ? await sceneWithCharacters(people.map((c) => faces.get(c.id)!), scenePicturePrompt(sc.shot, people, speaker), p.ratio)
+              : await plainScenePicture(extra?.look ? `${sc.shot} ${extra.name}: ${extra.look}.` : sc.shot, p.ratio);
+            const got = await fetch(url);
+            if (!got.ok) throw new Error(`picture download ${got.status}`);
+            const file = join(workDir, `still-${i}.jpg`);
+            await writeFile(file, Buffer.from(await got.arrayBuffer()));
+            return { file, kind: kind === "cast" && people.length ? "cast" : "plain" };
+          } catch (err) { console.error(`[director ${jobId}] scene ${i + 1} picture:`, err); if (isStopError(err)) throw err; }
+        }
+        return null;
+      })());
+      return stills.get(key)!;
+    };
+    const pictureOne = async (i: number): Promise<Clip | null> => {
+      const sc = p.scenes[i];
+      const still = await stillFor(i);
+      if (!still) return null;
+      const file = join(workDir, `scene-${i}.mp4`);
+      await moveStill(still.file, file, sz, MOVES[i % MOVES.length]);
+      return { file, caption: sc.caption, voice: sc.voice ?? "", cost: PICTURE_PRICES[still.kind], ratio: p.ratio };
+    };
     const presentOne = async (i: number): Promise<Clip> => {
       const sc = p.scenes[i];
       const raw = join(workDir, `voice-${i}-raw.wav`), fit = join(workDir, `voice-${i}.wav`), full = join(workDir, `pres-${i}.wav`);
@@ -351,6 +412,15 @@ export async function runDirectorJob(jobId: string): Promise<void> {
     const filmOne = async (i: number) => {
       const sc = p.scenes[i];
       if (!filming(i)) return;
+      if (p.series?.pictures) {
+        try { clips[i] = await pictureOne(i); } catch (err) {
+          console.error(`[director ${jobId}] scene ${i + 1} picture drama:`, err);
+          if (isStopError(err)) throw new UserFacingError("The picture service can't take orders right now. Your credits were given back — please try again later.");
+        }
+        done++;
+        await setJob(jobId, { status: "GENERATING", progress: Math.round(5 + (done / p.scenes.length) * 80), statusMessage: `Made ${done} of ${p.scenes.length} scenes` }).catch(() => {});
+        return;
+      }
       if (p.series) {
         let c: Clip | null = null;
         try { c = await seriesOne(i); } catch (err) {
