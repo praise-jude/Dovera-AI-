@@ -93,6 +93,8 @@ Shots (the text a video model films):
 - At most 3 characters in a shot. Real Nigerian places: homes, offices, markets, campuses, compounds, churches.
 - No words, signs, phones or screens with readable text in the shot.
 Lines: one line per shot, at most 9 words, natural Nigerian English (or the LANGUAGE), the way people really talk.
+voice = the exact words spoken in the shot (the line itself), or "" when nobody speaks. Never a voice name: a
+character's voice is already saved.
 speaker = the CAST id of who says the line, or "" (no line, or an extra says it). extra = the EXTRA id who says it, or "".
 cast = the CAST ids in the shot.
 mood = how the line is said, 1–3 words ("angry", "whispering, scared", "laughing").
@@ -114,7 +116,7 @@ const SCHEMA = {
       type: "ARRAY",
       items: {
         type: "OBJECT",
-        properties: { shot: { type: "STRING" }, caption: { type: "STRING" }, voice: { type: "STRING" }, speaker: { type: "STRING" }, extra: { type: "STRING" }, cast: { type: "ARRAY", items: { type: "STRING" } }, mood: { type: "STRING" } },
+        properties: { shot: { type: "STRING" }, caption: { type: "STRING" }, voice: { type: "STRING", description: "The exact words spoken in this shot, or empty. Never a voice name." }, speaker: { type: "STRING" }, extra: { type: "STRING" }, cast: { type: "ARRAY", items: { type: "STRING" } }, mood: { type: "STRING" } },
         required: ["shot", "caption", "voice", "speaker", "extra", "cast", "mood"],
       },
     },
@@ -141,6 +143,7 @@ export const maxTalking = (n: number) => Math.max(1, Math.ceil(n / 2));
 // Keeps only what can be filmed, whatever the AI sent: known cast ids only, a speaker is always in the shot; a line
 // belongs to whoever says it (an extra's line is never given to a character); about half the lines at most are said
 // on camera, never 3 in a row by the same character (the rest are heard over the shot).
+const VOICE_NAMES = new Set<string>([...CAST_VOICE_IDS, "deep", "lively", "firm", "bright"]);
 export function cleanEpisode(raw: any, s: Series, count: number, n: number, by: EpisodePlan["by"]): EpisodePlan {
   const ids = new Set(s.cast.map((c) => c.id));
   const castByName = new Map(s.cast.map((c) => [coreName(c.name), c.id]));
@@ -154,7 +157,11 @@ export function cleanEpisode(raw: any, s: Series, count: number, n: number, by: 
   }
   const extraOf = (v: unknown) => { const t = String(v ?? "").trim(); return extras.find((e) => e.id === t || coreName(e.name) === coreName(t))?.id ?? ""; };
   const scenes: SeriesScene[] = (Array.isArray(raw?.scenes) ? raw.scenes : []).map((x: any) => {
-    const voice = clip(x?.voice, 120);
+    // The AI sometimes puts a voice's name ("woman-firm") where the line goes; the line is then the caption (the
+    // subtitle is exactly what's said), without the cliffhanger's "Part n soon".
+    let voice = clip(x?.voice, 120);
+    if (VOICE_NAMES.has(voice.toLowerCase())) voice = "";
+    if (!voice && (x?.speaker || x?.extra) && x?.caption) voice = clip(String(x.caption).replace(/[\s.,!:—–-]*part\s+\d+\s+soon[.!]*$/i, ""), 120);
     let speaker = ids.has(String(x?.speaker ?? "")) ? String(x.speaker) : castByName.get(coreName(String(x?.speaker ?? ""))) ?? "";
     let extra = voice ? extraOf(x?.extra) || (speaker ? "" : extraOf(x?.speaker)) : "";
     if (extra) speaker = "";
